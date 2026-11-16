@@ -1,0 +1,7 @@
+{
+  "name": "angat-report",
+  "integrations": {
+    "capacitor": {}
+  },
+  "type": "angular-standalone"
+}
