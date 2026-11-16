@@ -1,0 +1,220 @@
+<!-- side menu, opens from the right -->
+<ion-menu side="end" menuId="main-menu" contentId="main-content">
+  <ion-header>
+    <ion-toolbar color="primary">
+      <ion-title>Menu</ion-title>
+    </ion-toolbar>
+  </ion-header>
+  <ion-content>
+    <ion-list>
+      <ion-item button (click)="menuAction('home')">
+        <ion-label>Home</ion-label>
+      </ion-item>
+      <ion-item button (click)="menuAction('report')">
+        <ion-label>Report an incident</ion-label>
+      </ion-item>
+      <ion-item button (click)="menuAction('hotlines')">
+        <ion-label>Emergency numbers</ion-label>
+      </ion-item>
+      <ion-item button (click)="menuAction('login')">
+        <ion-label>Login</ion-label>
+      </ion-item>
+      <ion-item button (click)="menuAction('about')">
+        <ion-label>About</ion-label>
+      </ion-item>
+    </ion-list>
+  </ion-content>
+</ion-menu>
+
+<div class="ion-page" id="main-content">
+  <!-- top banner -->
+  <ion-header>
+    <ion-toolbar color="primary">
+      <ion-title>Angat Watch</ion-title>
+      <ion-buttons slot="end">
+        <ion-menu-button menu="main-menu"></ion-menu-button>
+      </ion-buttons>
+    </ion-toolbar>
+  </ion-header>
+
+  <ion-content [fullscreen]="true">
+    <div class="layout">
+
+      <!-- compact weather: one line, tap to expand -->
+      <div class="weather">
+        @if (weather(); as w) {
+          <button class="line" (click)="toggleWeather()">
+            <span class="icon">{{ w.icon }}</span>
+            <span class="temp">{{ w.temp }}°C</span>
+            <span class="desc">Angat · {{ w.desc }}</span>
+            <span class="chev">{{ expanded() ? '▲' : '▼' }}</span>
+          </button>
+
+          @if (expanded()) {
+            <div class="more">
+              <div class="facts">
+                💧 {{ w.humidity }}% · 💨 {{ w.wind }} km/h · ☔ next 3h: {{ w.precipNow }}%
+              </div>
+
+              <div class="hours">
+                @for (h of w.hours; track h.time) {
+                  <div class="hour">
+                    <span class="htemp">{{ h.temp }}°</span>
+                    <span class="hicon">{{ h.icon }}</span>
+                    <span class="rain">{{ h.rain }}%</span>
+                    <span class="htime">{{ h.time }}</span>
+                  </div>
+                }
+              </div>
+
+              <div class="daily">
+                @for (d of w.days; track d.label) {
+                  <div class="row">
+                    <span class="dname">{{ d.label }}</span>
+                    <span class="dicon">{{ d.icon }} <small class="rain">{{ d.rain }}%</small></span>
+                    <span class="dtemp"><b>{{ d.max }}°</b> {{ d.min }}°</span>
+                  </div>
+                }
+              </div>
+
+              @if (w.fromCache) {
+                <span class="note">Offline: last updated {{ w.updated | date:'short' }}</span>
+              }
+            </div>
+          }
+        } @else if (weatherLoading()) {
+          <span class="note">Loading weather…</span>
+        } @else {
+          <span class="note">Weather unavailable</span>
+        }
+      </div>
+
+      <!-- map, with the "choose location" bar on top while picking -->
+      <div class="mapwrap">
+        <div id="map"></div>
+
+        @if (picking()) {
+          <div class="pickbar">
+            <span>Tap the map or drag the pin to the exact spot.</span>
+            <div class="btns">
+              <ion-button size="small" fill="outline" color="medium" (click)="cancelPick()">
+                Cancel
+              </ion-button>
+              <ion-button size="small" color="danger" (click)="confirmPick()">
+                Use this location
+              </ion-button>
+            </div>
+          </div>
+        }
+      </div>
+
+      @if (!picking()) {
+        <div class="actions">
+          <ion-button color="danger" expand="block" (click)="onReport()">
+            Report
+          </ion-button>
+          <ion-button color="success" expand="block" (click)="onCall()">
+            Call
+          </ion-button>
+        </div>
+      }
+
+    </div>
+  </ion-content>
+
+  <!-- report form -->
+  <ion-modal [isOpen]="reportOpen()" (didDismiss)="closeReport()">
+    <ng-template>
+      <ion-header>
+        <ion-toolbar color="danger">
+          <ion-title>Report an incident</ion-title>
+          <ion-buttons slot="end">
+            <ion-button (click)="closeReport()">Close</ion-button>
+          </ion-buttons>
+        </ion-toolbar>
+      </ion-header>
+
+      <ion-content class="ion-padding">
+        <h3 class="sec">What happened?</h3>
+        <div class="types">
+          @for (t of types; track t.key) {
+            <button
+              class="type"
+              [class.on]="selectedType() === t.key"
+              [style.--c]="t.color"
+              (click)="selectedType.set(t.key)"
+            >
+              <span>{{ t.emoji }}</span> {{ t.label }}
+            </button>
+          }
+        </div>
+
+        <h3 class="sec">Where</h3>
+        <div class="loc">
+          @if (location(); as loc) {
+            <span>
+              📍 {{ loc.lat.toFixed(5) }}, {{ loc.lng.toFixed(5) }}
+              @if (loc.source === 'gps') {
+                (GPS ±{{ loc.accuracy }} m)
+              } @else {
+                (chosen on map)
+              }
+            </span>
+          } @else if (locating()) {
+            <span>Getting your location…</span>
+          } @else {
+            <span class="err">{{ locationError() || 'Location not set' }}</span>
+          }
+        </div>
+        <div class="locbtns">
+          <ion-button size="small" fill="outline" (click)="getLocation()">Use GPS</ion-button>
+          <ion-button size="small" fill="outline" (click)="startPick()">Set on map</ion-button>
+        </div>
+
+        <h3 class="sec">Photo (optional)</h3>
+        @if (photo(); as p) {
+          <div class="photo">
+            <img [src]="p" alt="Photo of the incident" />
+            <div class="photobtns">
+              <ion-button size="small" fill="outline" (click)="takePhoto()">Retake</ion-button>
+              <ion-button size="small" fill="outline" color="medium" (click)="removePhoto()">
+                Remove
+              </ion-button>
+            </div>
+          </div>
+        } @else {
+          <ion-button fill="outline" (click)="takePhoto()">📷 Take photo</ion-button>
+        }
+
+        <h3 class="sec">Details (optional)</h3>
+        <ion-textarea
+          label="What is happening?"
+          labelPlacement="floating"
+          fill="outline"
+          [counter]="true"
+          maxlength="200"
+          [autoGrow]="true"
+          [value]="description()"
+          (ionInput)="description.set($any($event).detail.value ?? '')"
+        ></ion-textarea>
+
+        @if (resultMsg()) {
+          <div class="result" [class.ok]="resultOk()">{{ resultMsg() }}</div>
+        }
+
+        @if (sent()) {
+          <ion-button expand="block" color="medium" (click)="closeReport()">Done</ion-button>
+        } @else {
+          <ion-button
+            expand="block"
+            color="danger"
+            [disabled]="!canSend()"
+            (click)="submit()"
+          >
+            {{ sending() ? 'Sending…' : 'Send report' }}
+          </ion-button>
+        }
+      </ion-content>
+    </ng-template>
+  </ion-modal>
+</div>
