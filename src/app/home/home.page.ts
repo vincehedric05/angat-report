@@ -1,4 +1,12 @@
-import { Component, AfterViewInit, signal, computed } from '@angular/core';
+import {
+  Component,
+  AfterViewInit,
+  OnDestroy,
+  ElementRef,
+  ViewChild,
+  signal,
+  computed,
+} from '@angular/core';
 import { DatePipe } from '@angular/common';
 import {
   IonContent,
@@ -22,7 +30,14 @@ import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import * as L from 'leaflet';
 import { leafletLayer } from 'protomaps-leaflet';
 import { WeatherService, WeatherData } from '../services/weather.service';
-import { REPORT_API_URL, FACEBOOK_RELAY_URL, REPORT_SMS_NUMBER, TEST_MODE } from '../config';
+import {
+  REPORT_API_URL,
+  FACEBOOK_RELAY_URL,
+  REPORT_SMS_NUMBER,
+  TEST_MODE,
+  EMERGENCY_CONTACTS,
+} from '../config';
+
 interface IncidentType {
   key: string;
   label: string;
@@ -70,13 +85,19 @@ const MY_REPORTS_KEY = 'angat_my_reports';
     DatePipe,
   ],
 })
-export class HomePage implements AfterViewInit {
+export class HomePage implements AfterViewInit, OnDestroy {
+  @ViewChild('mapEl') mapEl?: ElementRef<HTMLDivElement>;
+  private initTimer?: ReturnType<typeof setTimeout>;
   private map!: L.Map;
 
   // weather
   weather = signal<WeatherData | null>(null);
   weatherLoading = signal(true);
   expanded = signal(false);
+
+  // emergency numbers sheet
+  callsOpen = signal(false);
+  readonly contacts = EMERGENCY_CONTACTS;
 
   // report form
   readonly types: IncidentType[] = [
@@ -127,9 +148,14 @@ export class HomePage implements AfterViewInit {
   ) {}
 
   ngAfterViewInit() {
-    setTimeout(() => this.initMap(), 300);
+    this.initTimer = setTimeout(() => this.initMap(), 300);
     this.loadWeather();
     App.addListener('resume', () => this.loadWeather());
+  }
+
+  ngOnDestroy() {
+    clearTimeout(this.initTimer);
+    this.map?.remove();
   }
 
   // ---------- weather ----------
@@ -144,14 +170,29 @@ export class HomePage implements AfterViewInit {
 
   toggleWeather() {
     this.expanded.update(v => !v);
-    setTimeout(() => this.map?.invalidateSize(), 50);
   }
 
   // ---------- menu ----------
   async menuAction(action: string) {
     await this.menu.close('main-menu');
     if (action === 'report') this.openReport();
+    else if (action === 'hotlines') this.openCalls();
     else console.log('menu:', action);
+  }
+
+  // ---------- emergency numbers ----------
+  openCalls() {
+    this.callsOpen.set(true);
+  }
+
+  closeCalls() {
+    this.callsOpen.set(false);
+  }
+
+  // opens the phone's dialer with the number filled in
+  dial(number: string) {
+    if (!number) return;
+    window.location.href = `tel:${number.replace(/\s+/g, '')}`;
   }
 
   // ---------- report form ----------
@@ -288,7 +329,9 @@ export class HomePage implements AfterViewInit {
         ? 'Report sent.'
         : via === 'facebook'
           ? 'Report sent through Facebook.'
-          : 'No connection to the server. Your SMS app opened with the report ready. Press Send to finish.';
+          : via === 'test'
+            ? 'Test mode: nothing was sent. The pin was added to the map.'
+            : 'No connection to the server. Your SMS app opened with the report ready. Press Send to finish.';
     if (via === 'sms' && report.photo) msg += ' Photos cannot be sent by SMS.';
     this.resultMsg.set(msg);
 
@@ -309,7 +352,7 @@ export class HomePage implements AfterViewInit {
       }
     }
     if (TEST_MODE) return 'test'; // skip the SMS app while testing
-    return (await this.openSms(r)) ? 'sms' : 'failed';
+    return this.openSms(r) ? 'sms' : 'failed';
   }
 
   private async postJson(url: string, body: unknown, ms = 15000): Promise<boolean> {
@@ -391,11 +434,15 @@ export class HomePage implements AfterViewInit {
   }
 
   private initMap() {
+    const el = this.mapEl?.nativeElement;
+    if (!el || this.map) return; // page not ready, or the map already exists
+
     // fallback limits (the box used in the pmtiles extract);
     // replaced by the real boundary once angat-boundary.geojson loads
     const angatBounds = L.latLngBounds([14.85, 120.95], [15.05, 121.15]);
 
-    this.map = L.map('map', {
+    this.map = L.map(el, {
+      zoomControl: false, // the weather card sits there; phones use pinch to zoom
       maxBounds: angatBounds,
       maxBoundsViscosity: 1.0,
       minZoom: 11,
@@ -492,5 +539,5 @@ export class HomePage implements AfterViewInit {
   }
 
   onReport() { this.openReport(); }
-  onCall()   { console.log('Call tapped'); }
+  onCall()   { this.openCalls(); }
 }
