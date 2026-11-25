@@ -17,7 +17,7 @@
         <ion-label>Emergency numbers</ion-label>
       </ion-item>
       <ion-item button (click)="menuAction('login')">
-        <ion-label>Login</ion-label>
+        <ion-label>Responder login</ion-label>
       </ion-item>
       <ion-item button (click)="menuAction('about')">
         <ion-label>About</ion-label>
@@ -252,6 +252,16 @@
           }
         </div>
       </ion-content>
+    </ng-template>
+  </ion-modal>
+
+  <!-- responder login and review -->
+  <ion-modal [isOpen]="panelOpen()" (didDismiss)="closePanel()">
+    <ng-template>
+      <app-responder-panel
+        (closed)="closePanel()"
+        (locate)="locateReport($event)"
+      ></app-responder-panel>
     </ng-template>
   </ion-modal>
 </div>

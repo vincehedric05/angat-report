@@ -30,12 +30,15 @@ import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import * as L from 'leaflet';
 import { leafletLayer } from 'protomaps-leaflet';
 import { WeatherService, WeatherData } from '../services/weather.service';
+import { ResponderPanelComponent } from '../responder/responder-panel.component';
 import {
   REPORT_API_URL,
   FACEBOOK_RELAY_URL,
   REPORT_SMS_NUMBER,
   TEST_MODE,
   EMERGENCY_CONTACTS,
+  SUPABASE_URL,
+  SUPABASE_ANON_KEY,
 } from '../config';
 
 interface IncidentType {
@@ -57,11 +60,28 @@ interface IncidentReport {
   source: 'gps' | 'manual';
   photo: string | null; // photo as a data URL (sent online only, never by SMS)
   time: number;
+  device_id: string; // random ID per phone, used only to limit spam
+}
+
+// a verified report as the public map receives it
+interface PublicReport {
+  id: string;
+  type: string;
+  description: string | null;
+  lat: number;
+  lng: number;
+  status: string;
+  created_at: string;
 }
 
 type SendResult = 'online' | 'facebook' | 'sms' | 'test' | 'failed';
 
-const MY_REPORTS_KEY = 'angat_my_reports';
+const DEVICE_KEY = 'angat_device_id';
+const REPORTS_CACHE_KEY = 'angat_reports_cache';
+const REFRESH_MS = 2 * 60 * 1000; // reload verified reports every 2 minutes
+
+// same box the server accepts and the offline map covers
+const ANGAT_BOX = { south: 14.85, north: 15.05, west: 120.95, east: 121.15 };
 
 @Component({
   selector: 'app-home',
@@ -83,12 +103,15 @@ const MY_REPORTS_KEY = 'angat_my_reports';
     IonModal,
     IonTextarea,
     DatePipe,
+    ResponderPanelComponent,
   ],
 })
 export class HomePage implements AfterViewInit, OnDestroy {
   @ViewChild('mapEl') mapEl?: ElementRef<HTMLDivElement>;
   private initTimer?: ReturnType<typeof setTimeout>;
+  private pollTimer?: ReturnType<typeof setInterval>;
   private map!: L.Map;
+  private serverLayer = L.layerGroup(); // pins for verified reports
 
   // weather
   weather = signal<WeatherData | null>(null);
@@ -98,6 +121,9 @@ export class HomePage implements AfterViewInit, OnDestroy {
   // emergency numbers sheet
   callsOpen = signal(false);
   readonly contacts = EMERGENCY_CONTACTS;
+
+  // responder login and review panel
+  panelOpen = signal(false);
 
   // report form
   readonly types: IncidentType[] = [
@@ -150,11 +176,15 @@ export class HomePage implements AfterViewInit, OnDestroy {
   ngAfterViewInit() {
     this.initTimer = setTimeout(() => this.initMap(), 300);
     this.loadWeather();
-    App.addListener('resume', () => this.loadWeather());
+    App.addListener('resume', () => {
+      this.loadWeather();
+      this.loadServerReports();
+    });
   }
 
   ngOnDestroy() {
     clearTimeout(this.initTimer);
+    clearInterval(this.pollTimer);
     this.map?.remove();
   }
 
@@ -177,7 +207,24 @@ export class HomePage implements AfterViewInit, OnDestroy {
     await this.menu.close('main-menu');
     if (action === 'report') this.openReport();
     else if (action === 'hotlines') this.openCalls();
+    else if (action === 'login') this.openPanel();
     else console.log('menu:', action);
+  }
+
+  // ---------- responder panel ----------
+  openPanel() {
+    this.panelOpen.set(true);
+  }
+
+  closePanel() {
+    this.panelOpen.set(false);
+  }
+
+  // "Show on map" from the responder panel
+  locateReport(p: { lat: number; lng: number }) {
+    this.panelOpen.set(false);
+    this.map?.setView([p.lat, p.lng], 17);
+    setTimeout(() => this.map?.invalidateSize(), 100);
   }
 
   // ---------- emergency numbers ----------
@@ -292,10 +339,36 @@ export class HomePage implements AfterViewInit, OnDestroy {
   }
 
   // ---------- sending ----------
+  // random ID made once per phone, used only to limit spam (not linked to any person)
+  private deviceId(): string {
+    try {
+      let id = localStorage.getItem(DEVICE_KEY);
+      if (!id) {
+        id = crypto.randomUUID();
+        localStorage.setItem(DEVICE_KEY, id);
+      }
+      return id;
+    } catch {
+      return '';
+    }
+  }
+
   async submit() {
     if (!this.canSend()) return;
     const t = this.types.find(x => x.key === this.selectedType())!;
     const loc = this.location()!;
+
+    // the server only accepts reports from inside Angat
+    if (
+      loc.lat < ANGAT_BOX.south || loc.lat > ANGAT_BOX.north ||
+      loc.lng < ANGAT_BOX.west || loc.lng > ANGAT_BOX.east
+    ) {
+      this.resultOk.set(false);
+      this.resultMsg.set(
+        'This location is outside Angat. Use "Set on map" to choose a spot inside Angat.',
+      );
+      return;
+    }
 
     const report: IncidentReport = {
       id: Date.now().toString(36),
@@ -309,6 +382,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
       source: loc.source,
       photo: this.photo(),
       time: Date.now(),
+      device_id: this.deviceId(),
     };
 
     this.sending.set(true);
@@ -326,17 +400,15 @@ export class HomePage implements AfterViewInit, OnDestroy {
 
     let msg =
       via === 'online'
-        ? 'Report sent.'
+        ? 'Report sent. It appears on the map once a responder verifies it.'
         : via === 'facebook'
           ? 'Report sent through Facebook.'
           : via === 'test'
-            ? 'Test mode: nothing was sent. The pin was added to the map.'
+            ? 'Test mode: nothing was sent.'
             : 'No connection to the server. Your SMS app opened with the report ready. Press Send to finish.';
     if (via === 'sms' && report.photo) msg += ' Photos cannot be sent by SMS.';
     this.resultMsg.set(msg);
 
-    this.saveLocal(report);
-    this.addReportPin(report);
     this.map?.setView([report.lat, report.lng], 16);
   }
 
@@ -365,8 +437,13 @@ export class HomePage implements AfterViewInit, OnDestroy {
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
+      if (!res.ok) {
+        // shows the server's reason in the Console (useful while testing)
+        console.error('Report request failed:', res.status, await res.text());
+      }
       return res.ok;
-    } catch {
+    } catch (e) {
+      console.error('Report request error:', e);
       return false;
     } finally {
       clearTimeout(timer);
@@ -392,28 +469,66 @@ export class HomePage implements AfterViewInit, OnDestroy {
     return true;
   }
 
-  // ---------- my reports (saved on this phone, without photos) ----------
-  private loadLocal(): IncidentReport[] {
+  // ---------- verified reports from the server ----------
+  private async loadServerReports() {
+    if (!this.map || !SUPABASE_URL || !SUPABASE_ANON_KEY) return;
     try {
-      return JSON.parse(localStorage.getItem(MY_REPORTS_KEY) || '[]');
-    } catch {
-      return [];
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/public_reports` +
+          `?select=id,type,description,lat,lng,status,created_at` +
+          `&order=created_at.desc&limit=200`,
+        { headers: { apikey: SUPABASE_ANON_KEY } },
+      );
+      if (!res.ok) {
+        console.error('Could not load reports:', res.status, await res.text());
+        return;
+      }
+      const rows: PublicReport[] = await res.json();
+      this.drawServerPins(rows);
+      try {
+        localStorage.setItem(REPORTS_CACHE_KEY, JSON.stringify(rows));
+      } catch {}
+    } catch (e) {
+      // offline: the pins from the last successful load stay on the map
+      console.warn('Reports not refreshed (offline?)', e);
     }
   }
 
-  private saveLocal(r: IncidentReport) {
-    try {
-      const list = this.loadLocal();
-      list.push({ ...r, photo: null });
-      localStorage.setItem(MY_REPORTS_KEY, JSON.stringify(list.slice(-50)));
-    } catch {}
+  private drawServerPins(rows: PublicReport[]) {
+    this.serverLayer.clearLayers();
+    rows.forEach(r => this.addServerPin(r));
   }
 
-  private addReportPin(r: IncidentReport) {
-    if (!this.map) return;
-    L.marker([r.lat, r.lng], { icon: this.pinIcon(r.color) })
-      .addTo(this.map)
-      .bindPopup(`${r.label}<br>${new Date(r.time).toLocaleString('en-PH')}`);
+  private addServerPin(r: PublicReport) {
+    const t = this.types.find(x => x.key === r.type);
+    const label = t ? `${t.emoji} ${t.label}` : r.type;
+    const status = r.status === 'responding' ? 'Responding' : 'Verified';
+    const desc = r.description
+      ? `<div style="margin-top:4px">${this.esc(r.description)}</div>`
+      : '';
+
+    L.marker([r.lat, r.lng], { icon: this.pinIcon(t?.color ?? '#6d4c41') })
+      .addTo(this.serverLayer)
+      .bindPopup(
+        `<strong>${this.esc(label)}</strong><br>` +
+          `<small>${this.ago(r.created_at)} · ${status}</small>${desc}`,
+      );
+  }
+
+  // report text comes from the public, so it is escaped before going into HTML
+  private esc(s: string): string {
+    return s.replace(/[&<>"']/g, c =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
+    );
+  }
+
+  private ago(iso: string): string {
+    const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    if (m < 1) return 'just now';
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    if (h < 24) return `${h} h ago`;
+    return `${Math.round(h / 24)} d ago`;
   }
 
   // ---------- map ----------
@@ -462,8 +577,14 @@ export class HomePage implements AfterViewInit, OnDestroy {
     // hard border around Angat
     this.addBorder();
 
-    // reports this phone has sent
-    this.loadLocal().forEach(r => this.addReportPin(r));
+    // verified reports: show the saved copy first, then refresh from the server
+    this.serverLayer.addTo(this.map);
+    try {
+      const cached = JSON.parse(localStorage.getItem(REPORTS_CACHE_KEY) || '[]');
+      this.drawServerPins(cached);
+    } catch {}
+    this.loadServerReports();
+    this.pollTimer = setInterval(() => this.loadServerReports(), REFRESH_MS);
 
     this.map.invalidateSize();
   }
