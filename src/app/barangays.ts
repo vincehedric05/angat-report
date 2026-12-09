@@ -1,0 +1,5 @@
+export const BARANGAYS = [
+  'Banaban', 'Baybay', 'Binagbag', 'Donacion', 'Encanto', 'Laog', 'Marungko', 'Niugan',
+  'Paltok', 'Pulong Yantok', 'San Roque', 'Santa Cruz', 'Santa Lucia', 'Santo Cristo',
+  'Sulucan', 'Taboc',
+];

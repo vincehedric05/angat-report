@@ -22,6 +22,10 @@ import {
   IonLabel,
   IonModal,
   IonTextarea,
+  IonInput,
+  IonSelect,
+  IonSelectOption,
+  IonToggle,
   MenuController,
 } from '@ionic/angular';
 import { App } from '@capacitor/app';
@@ -31,6 +35,8 @@ import * as L from 'leaflet';
 import { leafletLayer } from 'protomaps-leaflet';
 import { WeatherService, WeatherData } from '../services/weather.service';
 import { ResponderPanelComponent } from '../responder/responder-panel.component';
+import { BARANGAYS } from '../barangays';
+import { PROFILE_KEY } from '../storage-keys';
 import {
   REPORT_API_URL,
   FACEBOOK_RELAY_URL,
@@ -61,6 +67,18 @@ interface IncidentReport {
   photo: string | null; // photo as a data URL (sent online only, never by SMS)
   time: number;
   device_id: string; // random ID per phone, used only to limit spam
+  share_contact: boolean;
+  reporter_name: string;
+  reporter_phone: string;
+  reporter_barangay: string;
+}
+
+// resident profile, kept on this phone
+interface Profile {
+  name: string;
+  phone: string;
+  barangay: string;
+  share: boolean;
 }
 
 // a verified report as the public map receives it
@@ -79,6 +97,7 @@ type SendResult = 'online' | 'facebook' | 'sms' | 'test' | 'failed';
 const DEVICE_KEY = 'angat_device_id';
 const REPORTS_CACHE_KEY = 'angat_reports_cache';
 const REFRESH_MS = 2 * 60 * 1000; // reload verified reports every 2 minutes
+const PHONE_RE = /^[+0-9][0-9 +()\-]{6,19}$/;
 
 // same box the server accepts and the offline map covers
 const ANGAT_BOX = { south: 14.85, north: 15.05, west: 120.95, east: 121.15 };
@@ -102,6 +121,10 @@ const ANGAT_BOX = { south: 14.85, north: 15.05, west: 120.95, east: 121.15 };
     IonLabel,
     IonModal,
     IonTextarea,
+    IonInput,
+    IonSelect,
+    IonSelectOption,
+    IonToggle,
     DatePipe,
     ResponderPanelComponent,
   ],
@@ -124,6 +147,19 @@ export class HomePage implements AfterViewInit, OnDestroy {
 
   // responder login and review panel
   panelOpen = signal(false);
+
+  // resident profile
+  readonly barangays = BARANGAYS;
+  profile = signal<Profile>(this.loadProfile());
+  profileOpen = signal(false);
+  pName = signal('');
+  pPhone = signal('');
+  pBarangay = signal('');
+  pShare = signal(false);
+  pError = signal('');
+
+  //menu
+    aboutOpen = signal(false);
 
   // report form
   readonly types: IncidentType[] = [
@@ -171,7 +207,11 @@ export class HomePage implements AfterViewInit, OnDestroy {
   constructor(
     private weatherService: WeatherService,
     private menu: MenuController,
-  ) {}
+  ) {
+    // coming from the start screen after a dispatcher login: open the review panel
+    const st = history.state as { openPanel?: boolean } | null;
+    if (st?.openPanel) setTimeout(() => this.panelOpen.set(true), 600);
+  }
 
   ngAfterViewInit() {
     this.initTimer = setTimeout(() => this.initMap(), 300);
@@ -203,12 +243,22 @@ export class HomePage implements AfterViewInit, OnDestroy {
   }
 
   // ---------- menu ----------
-  async menuAction(action: string) {
+    async menuAction(action: string) {
     await this.menu.close('main-menu');
     if (action === 'report') this.openReport();
     else if (action === 'hotlines') this.openCalls();
     else if (action === 'login') this.openPanel();
-    else console.log('menu:', action);
+    else if (action === 'profile') this.openProfile();
+    else if (action === 'about') this.aboutOpen.set(true);
+    // 'home' only closes the menu, because the map is already the home screen
+  }
+
+  openMenu() {
+    this.menu.open('main-menu');
+  }
+
+  closeAbout() {
+    this.aboutOpen.set(false);
   }
 
   // ---------- responder panel ----------
@@ -225,6 +275,63 @@ export class HomePage implements AfterViewInit, OnDestroy {
     this.panelOpen.set(false);
     this.map?.setView([p.lat, p.lng], 17);
     setTimeout(() => this.map?.invalidateSize(), 100);
+  }
+
+  // ---------- resident profile ----------
+  private loadProfile(): Profile {
+    try {
+      const p = JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null');
+      if (p) {
+        return {
+          name: p.name ?? '',
+          phone: p.phone ?? '',
+          barangay: p.barangay ?? '',
+          share: !!p.share,
+        };
+      }
+    } catch {}
+    return { name: '', phone: '', barangay: '', share: false };
+  }
+
+  openProfile() {
+    const p = this.profile();
+    this.pName.set(p.name);
+    this.pPhone.set(p.phone);
+    this.pBarangay.set(p.barangay);
+    this.pShare.set(p.share);
+    this.pError.set('');
+    this.profileOpen.set(true);
+  }
+
+  closeProfile() {
+    this.profileOpen.set(false);
+  }
+
+  saveProfile() {
+    const name = this.pName().trim();
+    const phone = this.pPhone().trim();
+    if (phone && !PHONE_RE.test(phone)) {
+      this.pError.set('Enter a valid phone number, for example 0917 123 4567.');
+      return;
+    }
+    if (this.pShare() && !name && !phone) {
+      this.pError.set('Add your name or phone number, or turn sharing off.');
+      return;
+    }
+    const p: Profile = { name, phone, barangay: this.pBarangay(), share: this.pShare() };
+    try {
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(p));
+    } catch {}
+    this.profile.set(p);
+    this.profileOpen.set(false);
+  }
+
+  clearProfile() {
+    try {
+      localStorage.removeItem(PROFILE_KEY);
+    } catch {}
+    this.profile.set({ name: '', phone: '', barangay: '', share: false });
+    this.profileOpen.set(false);
   }
 
   // ---------- emergency numbers ----------
@@ -370,6 +477,10 @@ export class HomePage implements AfterViewInit, OnDestroy {
       return;
     }
 
+    // contact details travel with the report only when the resident turned sharing on
+    const prof = this.profile();
+    const share = prof.share && !!(prof.name || prof.phone);
+
     const report: IncidentReport = {
       id: Date.now().toString(36),
       type: t.key,
@@ -383,6 +494,10 @@ export class HomePage implements AfterViewInit, OnDestroy {
       photo: this.photo(),
       time: Date.now(),
       device_id: this.deviceId(),
+      share_contact: share,
+      reporter_name: share ? prof.name : '',
+      reporter_phone: share ? prof.phone : '',
+      reporter_barangay: share ? prof.barangay : '',
     };
 
     this.sending.set(true);
@@ -458,6 +573,12 @@ export class HomePage implements AfterViewInit, OnDestroy {
       `Map: https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lng}#map=18/${r.lat}/${r.lng}`,
     ];
     if (r.description) lines.push(`Details: ${r.description}`);
+    if (r.share_contact) {
+      const who = [r.reporter_name, r.reporter_phone, r.reporter_barangay]
+        .filter(Boolean)
+        .join(', ');
+      if (who) lines.push(`From: ${who}`);
+    }
     lines.push(new Date(r.time).toLocaleString('en-PH'));
     return lines.join('\n');
   }
@@ -569,7 +690,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
       url: 'assets/angat.pmtiles',
       flavor: 'light',
       lang: 'en',
-      maxDataZoom: 14,
+      maxDataZoom: 15,
     }) as unknown as L.Layer;
 
     baseMap.addTo(this.map);
@@ -587,6 +708,10 @@ export class HomePage implements AfterViewInit, OnDestroy {
     this.pollTimer = setInterval(() => this.loadServerReports(), REFRESH_MS);
 
     this.map.invalidateSize();
+
+    // coming from the start screen via "Show on map"
+    const go = (history.state as { locate?: { lat: number; lng: number } } | null)?.locate;
+    if (go) this.map.setView([go.lat, go.lng], 17);
   }
 
   // draws Angat's boundary, greys out everything outside it, and locks the map to it

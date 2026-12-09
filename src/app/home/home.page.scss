@@ -1,16 +1,173 @@
-/* ---------- banner ---------- */
-ion-toolbar.brand {
-  --background: #14213d;
-  --color: #ffffff;
-  ion-title { font-weight: 700; letter-spacing: 0.3px; }
-  ion-menu-button { --color: #ffffff; }
-  .logo { margin-right: 4px; }
+/* ---------- top banner ---------- */
+.topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 900; /* above the map, below the side menu */
+  box-sizing: border-box;
+  height: calc(60px + env(safe-area-inset-top, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: env(safe-area-inset-top, 0px) 14px 0 16px;
+  background: #14213d;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+
+  .brandrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .logo { font-size: 24px; line-height: 1; }
+  .title { font-size: 19px; font-weight: 800; letter-spacing: 0.3px; }
+  .role {
+    margin-left: 6px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: #ffb300;
+    color: #14213d;
+    font-size: 11px;
+    font-weight: 700;
+  }
+}
+
+.burger {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.12);
+
+  span {
+    display: block;
+    width: 22px;
+    height: 2.5px;
+    border-radius: 2px;
+    background: #ffffff;
+  }
+  &:active { background: rgba(255, 255, 255, 0.25); }
+}
+
+/* ---------- side menu (drawer) ---------- */
+ion-menu.drawer {
+  --width: 300px;
+  --background: #f5f6f8;
+}
+
+.dhead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(22px + env(safe-area-inset-top, 0px)) 18px 20px;
+  background: linear-gradient(160deg, #14213d 0%, #24437a 100%);
+  color: #ffffff;
+
+  .dlogo {
+    width: 52px;
+    height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.15);
+    font-size: 30px;
+  }
+  .dtitle { font-size: 20px; font-weight: 800; }
+  .dsub { margin-top: 2px; font-size: 12px; color: #c9d4ea; }
+}
+
+.dlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 12px;
+}
+
+.dsec {
+  margin: 10px 6px 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #7a8194;
+}
+
+.mitem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #202124;
+  text-align: left;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+
+  &:active { background: #eceff4; }
+
+  .micon {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    font-size: 20px;
+  }
+  .micon.red { background: #fdecea; }
+  .micon.green { background: #e6f4ea; }
+  .micon.blue { background: #e3f0fd; }
+  .micon.purple { background: #f1e8fa; }
+  .micon.orange { background: #fff3e0; }
+  .micon.gray { background: #eceff1; }
+
+  .mtext {
+    display: flex;
+    flex-direction: column;
+    b { font-size: 15px; }
+    small { margin-top: 1px; font-size: 12px; color: #5f6368; }
+  }
+}
+
+.dfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 12px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #fff4f4;
+  color: #8a1c1c;
+  font-size: 13px;
+
+  .sos {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 12px;
+    background: #d32f2f;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 800;
+  }
 }
 
 /* ---------- map fills the screen ---------- */
 .mapwrap {
   position: absolute;
-  inset: 0;
+  top: calc(60px + env(safe-area-inset-top, 0px)); /* leaves room for the banner */
+  left: 0;
+  right: 0;
+  bottom: 0;
 }
 
 #map {
@@ -100,7 +257,6 @@ ion-toolbar.brand {
   position: absolute;
   left: 12px;
   right: 12px;
-  /* leaves room for the map credit line underneath */
   bottom: calc(26px + env(safe-area-inset-bottom, 0px));
   z-index: 1000;
   display: flex;
@@ -126,6 +282,7 @@ ion-toolbar.brand {
 
   &.call { background: #2e7d32; }
   &.report { flex: 1.4; background: #d32f2f; }
+  &.review { background: #1565c0; }
 }
 
 /* bar shown while choosing the location on the map */
@@ -150,6 +307,15 @@ ion-toolbar.brand {
     justify-content: flex-end;
     gap: 8px;
   }
+}
+
+/* ---------- shared bits ---------- */
+.gap { margin-top: 12px; }
+
+.note {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: #5f6368;
 }
 
 /* ---------- report form ---------- */
@@ -268,4 +434,14 @@ ion-toolbar.brand {
 
     &:disabled { opacity: 0.5; }
   }
+}
+
+/* ---------- about ---------- */
+.about {
+  text-align: center;
+  color: #202124;
+
+  .alogo { font-size: 54px; line-height: 1; }
+  h2 { margin: 8px 0 10px; font-size: 22px; }
+  p { margin: 0 0 10px; font-size: 14px; }
 }

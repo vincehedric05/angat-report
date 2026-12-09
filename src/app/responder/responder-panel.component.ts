@@ -23,6 +23,9 @@ interface ReviewReport {
   location_source: string;
   accuracy_m: number | null;
   channel: string;
+  reporter_name: string | null;
+  reporter_phone: string | null;
+  reporter_barangay: string | null;
 }
 
 type Tab = 'pending' | 'active' | 'closed';
@@ -116,6 +119,27 @@ const TYPE_LABEL: Record<string, string> = {
               <div class="desc">{{ r.description }}</div>
             }
 
+            @if (r.reporter_name || r.reporter_phone || r.reporter_barangay) {
+              <div class="who">
+                <div>
+                  👤 {{ r.reporter_name || 'No name' }}
+                  @if (r.reporter_barangay) { · {{ r.reporter_barangay }} }
+                </div>
+                @if (r.reporter_phone) {
+                  <div class="row">
+                    <ion-button size="small" color="success" (click)="callReporter(r.reporter_phone)">
+                      📞 {{ r.reporter_phone }}
+                    </ion-button>
+                    <ion-button size="small" fill="outline" (click)="textReporter(r.reporter_phone)">
+                      💬 Text
+                    </ion-button>
+                  </div>
+                }
+              </div>
+            } @else {
+              <div class="anon">Anonymous reporter</div>
+            }
+
             @if (photos()[r.id]) {
               <img [src]="photos()[r.id]" alt="Report photo" />
             }
@@ -154,6 +178,8 @@ const TYPE_LABEL: Record<string, string> = {
       .top { display: flex; justify-content: space-between; align-items: center; font-size: 16px; }
       .meta { font-size: 12px; color: #5f6368; margin: 2px 0 6px; }
       .desc { margin: 6px 0; font-size: 14px; }
+      .who { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: #f1f3f4; font-size: 14px; }
+      .anon { margin: 4px 0; font-size: 12px; color: #5f6368; }
       .chip { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #eee; text-transform: capitalize; }
       .chip[data-s='pending'] { background: #fff3cd; }
       .chip[data-s='verified'] { background: #d1e7dd; }
@@ -167,6 +193,7 @@ const TYPE_LABEL: Record<string, string> = {
 export class ResponderPanelComponent implements OnInit {
   @Output() closed = new EventEmitter<void>();
   @Output() locate = new EventEmitter<{ lat: number; lng: number }>();
+  @Output() loggedIn = new EventEmitter<void>();
 
   readonly tabs: { key: Tab; label: string }[] = [
     { key: 'pending', label: 'Pending' },
@@ -192,11 +219,21 @@ export class ResponderPanelComponent implements OnInit {
     if (uid && (await this.isResponder(uid))) {
       this.userId.set(uid);
       await this.loadReports();
+      this.loggedIn.emit(); // already logged in from an earlier visit
     }
   }
 
   label(type: string) {
     return TYPE_LABEL[type] ?? type;
+  }
+
+  // opens the phone's dialer / messages app with the reporter's number
+  callReporter(phone: string) {
+    window.location.href = `tel:${phone.replace(/\s+/g, '')}`;
+  }
+
+  textReporter(phone: string) {
+    window.location.href = `sms:${phone.replace(/\s+/g, '')}`;
   }
 
   private async isResponder(uid: string): Promise<boolean> {
@@ -230,6 +267,7 @@ export class ResponderPanelComponent implements OnInit {
     this.password.set('');
     this.busy.set(false);
     await this.loadReports();
+    this.loggedIn.emit();
   }
 
   async signOut() {
@@ -250,7 +288,8 @@ export class ResponderPanelComponent implements OnInit {
     const { data, error } = await this.sb.client
       .from('reports')
       .select(
-        'id,type,description,lat,lng,status,created_at,photo_path,location_source,accuracy_m,channel',
+        'id,type,description,lat,lng,status,created_at,photo_path,location_source,accuracy_m,channel,' +
+          'reporter_name,reporter_phone,reporter_barangay',
       )
       .in('status', TAB_STATUSES[this.tab()])
       .order('created_at', { ascending: false })
@@ -259,7 +298,7 @@ export class ResponderPanelComponent implements OnInit {
       this.error.set('Could not load reports: ' + error.message);
       this.reports.set([]);
     } else {
-      this.reports.set((data ?? []) as ReviewReport[]);
+      this.reports.set((data ?? []) as unknown as ReviewReport[]);
     }
     this.loading.set(false);
   }
