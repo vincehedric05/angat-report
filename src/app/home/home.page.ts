@@ -15,11 +15,7 @@ import {
   IonToolbar,
   IonTitle,
   IonButtons,
-  IonMenuButton,
   IonMenu,
-  IonList,
-  IonItem,
-  IonLabel,
   IonModal,
   IonTextarea,
   IonInput,
@@ -34,6 +30,7 @@ import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import * as L from 'leaflet';
 import { leafletLayer } from 'protomaps-leaflet';
 import { WeatherService, WeatherData } from '../services/weather.service';
+import { AuthService } from '../services/auth.service';
 import { ResponderPanelComponent } from '../responder/responder-panel.component';
 import { BARANGAYS } from '../barangays';
 import { PROFILE_KEY } from '../storage-keys';
@@ -114,11 +111,7 @@ const ANGAT_BOX = { south: 14.85, north: 15.05, west: 120.95, east: 121.15 };
     IonToolbar,
     IonTitle,
     IonButtons,
-    IonMenuButton,
     IonMenu,
-    IonList,
-    IonItem,
-    IonLabel,
     IonModal,
     IonTextarea,
     IonInput,
@@ -148,7 +141,10 @@ export class HomePage implements AfterViewInit, OnDestroy {
   // responder login and review panel
   panelOpen = signal(false);
 
-  // resident profile
+  // about sheet
+  aboutOpen = signal(false);
+
+  // resident profile (kept on this phone)
   readonly barangays = BARANGAYS;
   profile = signal<Profile>(this.loadProfile());
   profileOpen = signal(false);
@@ -158,8 +154,15 @@ export class HomePage implements AfterViewInit, OnDestroy {
   pShare = signal(false);
   pError = signal('');
 
-  //menu
-    aboutOpen = signal(false);
+  // staff profile (dispatchers and responders)
+  readonly agencies = ['MDRRMO', 'Fire', 'Police', 'Health', 'Other'];
+  staffProfileOpen = signal(false);
+  sName = signal('');
+  sAgency = signal('');
+  sPosition = signal('');
+  sPhone = signal('');
+  sError = signal('');
+  sSaving = signal(false);
 
   // report form
   readonly types: IncidentType[] = [
@@ -207,6 +210,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
   constructor(
     private weatherService: WeatherService,
     private menu: MenuController,
+    public auth: AuthService,
   ) {
     // coming from the start screen after a dispatcher login: open the review panel
     const st = history.state as { openPanel?: boolean } | null;
@@ -243,18 +247,20 @@ export class HomePage implements AfterViewInit, OnDestroy {
   }
 
   // ---------- menu ----------
-    async menuAction(action: string) {
+  openMenu() {
+    this.menu.open('main-menu');
+  }
+
+  async menuAction(action: string) {
     await this.menu.close('main-menu');
     if (action === 'report') this.openReport();
     else if (action === 'hotlines') this.openCalls();
     else if (action === 'login') this.openPanel();
     else if (action === 'profile') this.openProfile();
+    else if (action === 'staffprofile') this.openStaffProfile();
+    else if (action === 'logout') await this.auth.signOut();
     else if (action === 'about') this.aboutOpen.set(true);
     // 'home' only closes the menu, because the map is already the home screen
-  }
-
-  openMenu() {
-    this.menu.open('main-menu');
   }
 
   closeAbout() {
@@ -332,6 +338,47 @@ export class HomePage implements AfterViewInit, OnDestroy {
     } catch {}
     this.profile.set({ name: '', phone: '', barangay: '', share: false });
     this.profileOpen.set(false);
+  }
+
+  // ---------- staff profile ----------
+  openStaffProfile() {
+    const p = this.auth.profile();
+    this.sName.set(p?.display_name ?? '');
+    this.sAgency.set(p?.agency ?? '');
+    this.sPosition.set(p?.position ?? '');
+    this.sPhone.set(p?.phone ?? '');
+    this.sError.set('');
+    this.staffProfileOpen.set(true);
+  }
+
+  closeStaffProfile() {
+    this.staffProfileOpen.set(false);
+  }
+
+  async saveStaffProfile() {
+    const name = this.sName().trim();
+    const phone = this.sPhone().trim();
+    if (!name) {
+      this.sError.set('Enter your name.');
+      return;
+    }
+    if (phone && !PHONE_RE.test(phone)) {
+      this.sError.set('Enter a valid phone number, for example 0917 123 4567.');
+      return;
+    }
+    this.sSaving.set(true);
+    const err = await this.auth.saveProfile({
+      display_name: name,
+      agency: this.sAgency(),
+      position: this.sPosition().trim(),
+      phone,
+    });
+    this.sSaving.set(false);
+    if (err) {
+      this.sError.set(err);
+      return;
+    }
+    this.staffProfileOpen.set(false);
   }
 
   // ---------- emergency numbers ----------
@@ -690,7 +737,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
       url: 'assets/angat.pmtiles',
       flavor: 'light',
       lang: 'en',
-      maxDataZoom: 15,
+      maxDataZoom: 14,
     }) as unknown as L.Layer;
 
     baseMap.addTo(this.map);

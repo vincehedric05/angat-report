@@ -10,6 +10,7 @@ import {
   IonToolbar,
 } from '@ionic/angular';
 import { SupabaseService } from '../services/supabase.service';
+import { AuthService } from '../services/auth.service';
 
 interface ReviewReport {
   id: string;

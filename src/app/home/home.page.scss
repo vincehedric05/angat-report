@@ -445,3 +445,22 @@ ion-menu.drawer {
   h2 { margin: 8px 0 10px; font-size: 22px; }
   p { margin: 0 0 10px; font-size: 14px; }
 }
+
+/* ---------- staff profile ---------- */
+.acct {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #eceff4;
+  font-size: 14px;
+
+  div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 3px 0;
+  }
+  span { color: #5f6368; }
+  b { font-weight: 600; word-break: break-all; text-align: right; }
+  .cap { text-transform: capitalize; }
+}

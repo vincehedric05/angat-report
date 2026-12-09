@@ -1,14 +1,6 @@
 <!-- side menu (drawer), opens from the right -->
 <ion-menu side="end" menuId="main-menu" contentId="main-content" class="drawer">
   <ion-content>
-    <div class="dhead">
-      <div class="dlogo">🛡️</div>
-      <div>
-        <div class="dtitle">Angat Watch</div>
-        <div class="dsub">Report emergencies in Angat, Bulacan</div>
-      </div>
-    </div>
-
     <div class="dlist">
       <button class="mitem" (click)="menuAction('report')">
         <span class="micon red">🚨</span>
@@ -27,15 +19,35 @@
 
       <div class="dsec">Account</div>
 
-      <button class="mitem" (click)="menuAction('profile')">
-        <span class="micon purple">👤</span>
-        <span class="mtext"><b>My profile</b><small>Optional contact details</small></span>
-      </button>
+      @if (auth.isStaff()) {
+        <button class="mitem" (click)="menuAction('login')">
+          <span class="micon blue">📋</span>
+          <span class="mtext"><b>Review reports</b><small>Verify and dispatch</small></span>
+        </button>
 
-      <button class="mitem" (click)="menuAction('login')">
-        <span class="micon orange">🧑‍✈️</span>
-        <span class="mtext"><b>Responder login</b><small>For dispatchers and responders</small></span>
-      </button>
+        <button class="mitem" (click)="menuAction('staffprofile')">
+          <span class="micon purple">🪪</span>
+          <span class="mtext">
+            <b>Staff profile</b>
+            <small>{{ auth.profile()?.display_name || auth.email() }}</small>
+          </span>
+        </button>
+
+        <button class="mitem" (click)="menuAction('logout')">
+          <span class="micon gray">🚪</span>
+          <span class="mtext"><b>Log out</b><small>End this responder session</small></span>
+        </button>
+      } @else {
+        <button class="mitem" (click)="menuAction('profile')">
+          <span class="micon purple">👤</span>
+          <span class="mtext"><b>My profile</b><small>Optional contact details</small></span>
+        </button>
+
+        <button class="mitem" (click)="menuAction('login')">
+          <span class="micon orange">🧑‍✈️</span>
+          <span class="mtext"><b>Responder login</b><small>For dispatchers and responders</small></span>
+        </button>
+      }
 
       <div class="dsec">About</div>
 
@@ -58,13 +70,16 @@
     <div class="brandrow">
       <span class="logo">🛡️</span>
       <span class="title">Angat Watch</span>
+      @if (auth.isStaff()) {
+        <span class="role">{{ auth.profile()?.agency || 'Staff' }}</span>
+      }
     </div>
     <button class="burger" aria-label="Open menu" (click)="openMenu()">
       <span></span><span></span><span></span>
     </button>
   </header>
 
-  <ion-content [fullscreen]="true" [scrollY]="false">
+  <ion-content [scrollY]="false">
     <div class="mapwrap">
       <div id="map" #mapEl></div>
 
@@ -138,6 +153,11 @@
           <button class="fab call" (click)="onCall()">
             <span class="ficon">📞</span> Call
           </button>
+          @if (auth.isStaff()) {
+            <button class="fab review" (click)="openPanel()">
+              <span class="ficon">📋</span> Review
+            </button>
+          }
           <button class="fab report" (click)="onReport()">
             <span class="ficon">🚨</span> Report
           </button>
@@ -364,6 +384,84 @@
         <ion-button class="gap" expand="block" (click)="saveProfile()">Save</ion-button>
         <ion-button expand="block" fill="outline" color="medium" (click)="clearProfile()">
           Delete my profile
+        </ion-button>
+      </ion-content>
+    </ng-template>
+  </ion-modal>
+
+  <!-- staff profile (dispatchers and responders) -->
+  <ion-modal [isOpen]="staffProfileOpen()" (didDismiss)="closeStaffProfile()">
+    <ng-template>
+      <ion-header>
+        <ion-toolbar color="primary">
+          <ion-title>Staff profile</ion-title>
+          <ion-buttons slot="end">
+            <ion-button (click)="closeStaffProfile()">Close</ion-button>
+          </ion-buttons>
+        </ion-toolbar>
+      </ion-header>
+
+      <ion-content class="ion-padding">
+        <div class="acct">
+          <div><span>Email</span><b>{{ auth.email() }}</b></div>
+          <div><span>Role</span><b class="cap">{{ auth.role() }}</b></div>
+        </div>
+
+        <ion-input
+          label="Name"
+          labelPlacement="floating"
+          fill="outline"
+          [value]="sName()"
+          (ionInput)="sName.set($any($event).detail.value ?? '')"
+        ></ion-input>
+
+        <ion-select
+          class="gap"
+          label="Agency"
+          labelPlacement="floating"
+          fill="outline"
+          interface="action-sheet"
+          [value]="sAgency()"
+          (ionChange)="sAgency.set($any($event).detail.value ?? '')"
+        >
+          @for (a of agencies; track a) {
+            <ion-select-option [value]="a">{{ a }}</ion-select-option>
+          }
+        </ion-select>
+
+        <ion-input
+          class="gap"
+          label="Position (for example Dispatcher)"
+          labelPlacement="floating"
+          fill="outline"
+          [value]="sPosition()"
+          (ionInput)="sPosition.set($any($event).detail.value ?? '')"
+        ></ion-input>
+
+        <ion-input
+          class="gap"
+          label="Phone number"
+          labelPlacement="floating"
+          fill="outline"
+          type="tel"
+          [value]="sPhone()"
+          (ionInput)="sPhone.set($any($event).detail.value ?? '')"
+        ></ion-input>
+
+        @if (sError()) {
+          <div class="result">{{ sError() }}</div>
+        }
+
+        <ion-button class="gap" expand="block" [disabled]="sSaving()" (click)="saveStaffProfile()">
+          {{ sSaving() ? 'Saving…' : 'Save' }}
+        </ion-button>
+        <ion-button
+          expand="block"
+          fill="outline"
+          color="medium"
+          (click)="menuAction('logout'); closeStaffProfile()"
+        >
+          Log out
         </ion-button>
       </ion-content>
     </ng-template>
