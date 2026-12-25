@@ -24,9 +24,18 @@ interface ReviewReport {
   location_source: string;
   accuracy_m: number | null;
   channel: string;
+  assigned_agency: string | null;
   reporter_name: string | null;
   reporter_phone: string | null;
   reporter_barangay: string | null;
+}
+
+interface HistoryItem {
+  action: string;
+  agency: string | null;
+  note: string | null;
+  created_at: string;
+  name: string;
 }
 
 type Tab = 'pending' | 'active' | 'closed';
@@ -47,6 +56,17 @@ const TYPE_LABEL: Record<string, string> = {
   other: '⚠️ Other',
 };
 
+// what is written in the response record for each new status
+const STATUS_ACTION: Record<string, string> = {
+  verified: 'verified',
+  rejected: 'rejected',
+  responding: 'responding',
+  resolved: 'resolved',
+  pending: 'reopened',
+};
+
+const AGENCIES = ['MDRRMO', 'Fire', 'Police', 'Health'];
+
 @Component({
   selector: 'app-responder-panel',
   standalone: true,
@@ -54,9 +74,9 @@ const TYPE_LABEL: Record<string, string> = {
   template: `
     <ion-header>
       <ion-toolbar color="primary">
-        <ion-title>{{ userId() ? 'Responder' : 'Responder login' }}</ion-title>
+        <ion-title>{{ auth.isStaff() ? 'Responder' : 'Responder login' }}</ion-title>
         <ion-buttons slot="end">
-          @if (userId()) {
+          @if (auth.isStaff()) {
             <ion-button (click)="signOut()">Log out</ion-button>
           }
           <ion-button (click)="closed.emit()">Close</ion-button>
@@ -65,7 +85,9 @@ const TYPE_LABEL: Record<string, string> = {
     </ion-header>
 
     <ion-content class="ion-padding">
-      @if (!userId()) {
+      @if (!auth.ready()) {
+        <p class="muted">Checking login…</p>
+      } @else if (!auth.isStaff()) {
         <ion-input
           label="Email"
           labelPlacement="floating"
@@ -120,6 +142,10 @@ const TYPE_LABEL: Record<string, string> = {
               <div class="desc">{{ r.description }}</div>
             }
 
+            @if (r.assigned_agency) {
+              <div class="assigned">Assigned to <b>{{ r.assigned_agency }}</b></div>
+            }
+
             @if (r.reporter_name || r.reporter_phone || r.reporter_barangay) {
               <div class="who">
                 <div>
@@ -145,6 +171,28 @@ const TYPE_LABEL: Record<string, string> = {
               <img [src]="photos()[r.id]" alt="Report photo" />
             }
 
+            @if (history()[r.id]?.length) {
+              <div class="hist">
+                @for (h of history()[r.id]; track $index) {
+                  <div>
+                    • <b>{{ h.action }}</b> · {{ h.name || 'staff' }}
+                    @if (h.agency) { ({{ h.agency }}) }
+                    · {{ h.created_at | date: 'short' }}
+                    @if (h.note) { — {{ h.note }} }
+                  </div>
+                }
+              </div>
+            }
+
+            <textarea
+              class="noteinput"
+              rows="2"
+              maxlength="300"
+              placeholder="Optional note for the record"
+              [value]="notes()[r.id] ?? ''"
+              (input)="setNote(r.id, $any($event.target).value)"
+            ></textarea>
+
             <div class="row">
               <ion-button size="small" fill="outline" (click)="locate.emit({ lat: r.lat, lng: r.lng })">
                 📍 Show on map
@@ -152,7 +200,20 @@ const TYPE_LABEL: Record<string, string> = {
               @if (r.photo_path && !photos()[r.id]) {
                 <ion-button size="small" fill="outline" (click)="showPhoto(r)">🖼️ Photo</ion-button>
               }
+              @if (r.status !== 'rejected' && r.status !== 'resolved') {
+                <ion-button size="small" fill="outline" (click)="toggleAssign(r.id)">
+                  🏷️ Assign
+                </ion-button>
+              }
             </div>
+
+            @if (assigning() === r.id) {
+              <div class="row">
+                @for (a of agencies; track a) {
+                  <ion-button size="small" color="tertiary" (click)="assign(r, a)">{{ a }}</ion-button>
+                }
+              </div>
+            }
 
             <div class="row">
               @for (a of actions(r.status); track a.status) {
@@ -179,8 +240,12 @@ const TYPE_LABEL: Record<string, string> = {
       .top { display: flex; justify-content: space-between; align-items: center; font-size: 16px; }
       .meta { font-size: 12px; color: #5f6368; margin: 2px 0 6px; }
       .desc { margin: 6px 0; font-size: 14px; }
+      .assigned { margin: 4px 0; font-size: 13px; color: #1a4fa0; }
       .who { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: #f1f3f4; font-size: 14px; }
       .anon { margin: 4px 0; font-size: 12px; color: #5f6368; }
+      .hist { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #f8f9fb; font-size: 12px; color: #3c4043; }
+      .hist div { padding: 2px 0; }
+      .noteinput { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 8px; border: 1px solid #dadce0; border-radius: 8px; font-size: 14px; font-family: inherit; resize: vertical; }
       .chip { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #eee; text-transform: capitalize; }
       .chip[data-s='pending'] { background: #fff3cd; }
       .chip[data-s='verified'] { background: #d1e7dd; }
@@ -196,6 +261,7 @@ export class ResponderPanelComponent implements OnInit {
   @Output() locate = new EventEmitter<{ lat: number; lng: number }>();
   @Output() loggedIn = new EventEmitter<void>();
 
+  readonly agencies = AGENCIES;
   readonly tabs: { key: Tab; label: string }[] = [
     { key: 'pending', label: 'Pending' },
     { key: 'active', label: 'Active' },
@@ -207,20 +273,24 @@ export class ResponderPanelComponent implements OnInit {
   busy = signal(false);
   loading = signal(false);
   error = signal('');
-  userId = signal<string | null>(null);
   tab = signal<Tab>('pending');
   reports = signal<ReviewReport[]>([]);
   photos = signal<Record<string, string>>({});
+  notes = signal<Record<string, string>>({});
+  history = signal<Record<string, HistoryItem[]>>({});
+  assigning = signal<string | null>(null);
 
-  constructor(private sb: SupabaseService) {}
+  constructor(
+    private sb: SupabaseService,
+    public auth: AuthService,
+  ) {}
 
   async ngOnInit() {
-    const { data } = await this.sb.client.auth.getSession();
-    const uid = data.session?.user.id ?? null;
-    if (uid && (await this.isResponder(uid))) {
-      this.userId.set(uid);
+    // wait for the saved login to be checked, then load the list if it is a responder
+    await this.auth.whenReady();
+    if (this.auth.isStaff()) {
       await this.loadReports();
-      this.loggedIn.emit(); // already logged in from an earlier visit
+      this.loggedIn.emit();
     }
   }
 
@@ -237,15 +307,6 @@ export class ResponderPanelComponent implements OnInit {
     window.location.href = `sms:${phone.replace(/\s+/g, '')}`;
   }
 
-  private async isResponder(uid: string): Promise<boolean> {
-    const { data } = await this.sb.client
-      .from('profiles')
-      .select('role')
-      .eq('id', uid)
-      .maybeSingle();
-    return data?.role === 'responder' || data?.role === 'admin';
-  }
-
   async signIn() {
     this.error.set('');
     this.busy.set(true);
@@ -258,13 +319,13 @@ export class ResponderPanelComponent implements OnInit {
       this.busy.set(false);
       return;
     }
-    if (!(await this.isResponder(data.user.id))) {
-      await this.sb.client.auth.signOut();
+    await this.auth.apply(data.user.id);
+    if (!this.auth.isStaff()) {
+      await this.auth.signOut();
       this.error.set('This account is not set up as a responder.');
       this.busy.set(false);
       return;
     }
-    this.userId.set(data.user.id);
     this.password.set('');
     this.busy.set(false);
     await this.loadReports();
@@ -272,10 +333,10 @@ export class ResponderPanelComponent implements OnInit {
   }
 
   async signOut() {
-    await this.sb.client.auth.signOut();
-    this.userId.set(null);
+    await this.auth.signOut();
     this.reports.set([]);
     this.photos.set({});
+    this.history.set({});
   }
 
   setTab(t: Tab) {
@@ -290,7 +351,7 @@ export class ResponderPanelComponent implements OnInit {
       .from('reports')
       .select(
         'id,type,description,lat,lng,status,created_at,photo_path,location_source,accuracy_m,channel,' +
-          'reporter_name,reporter_phone,reporter_barangay',
+          'assigned_agency,reporter_name,reporter_phone,reporter_barangay',
       )
       .in('status', TAB_STATUSES[this.tab()])
       .order('created_at', { ascending: false })
@@ -298,10 +359,39 @@ export class ResponderPanelComponent implements OnInit {
     if (error) {
       this.error.set('Could not load reports: ' + error.message);
       this.reports.set([]);
+      this.history.set({});
     } else {
-      this.reports.set((data ?? []) as unknown as ReviewReport[]);
+      const rows = (data ?? []) as unknown as ReviewReport[];
+      this.reports.set(rows);
+      await this.loadHistory(rows.map(r => r.id));
     }
     this.loading.set(false);
+  }
+
+  // the response record of the reports on screen
+  private async loadHistory(ids: string[]) {
+    if (!ids.length) {
+      this.history.set({});
+      return;
+    }
+    const { data } = await this.sb.client
+      .from('responses')
+      .select('report_id, action, agency, note, created_at, profiles(display_name)')
+      .in('report_id', ids)
+      .order('created_at', { ascending: true });
+
+    const map: Record<string, HistoryItem[]> = {};
+    for (const row of (data ?? []) as any[]) {
+      const p = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+      (map[row.report_id] ??= []).push({
+        action: row.action,
+        agency: row.agency,
+        note: row.note,
+        created_at: row.created_at,
+        name: p?.display_name ?? '',
+      });
+    }
+    this.history.set(map);
   }
 
   async showPhoto(r: ReviewReport) {
@@ -314,6 +404,52 @@ export class ResponderPanelComponent implements OnInit {
       return;
     }
     this.photos.update(p => ({ ...p, [r.id]: data.signedUrl }));
+  }
+
+  // ---------- notes, assigning, status ----------
+  setNote(id: string, value: string) {
+    this.notes.update(n => ({ ...n, [id]: value }));
+  }
+
+  private takeNote(id: string): string {
+    const text = (this.notes()[id] ?? '').trim();
+    this.notes.update(n => ({ ...n, [id]: '' }));
+    return text;
+  }
+
+  toggleAssign(id: string) {
+    this.assigning.update(cur => (cur === id ? null : id));
+  }
+
+  // writes one row of the response record
+  private async log(reportId: string, action: string, note: string, agency?: string) {
+    const { error } = await this.sb.client.from('responses').insert({
+      report_id: reportId,
+      user_id: this.auth.userId(),
+      action,
+      agency: agency ?? (this.auth.profile()?.agency || null),
+      note: note || null,
+    });
+    if (error) this.error.set('Saved, but the history entry failed: ' + error.message);
+  }
+
+  async assign(r: ReviewReport, agency: string) {
+    this.error.set('');
+    const { data, error } = await this.sb.client
+      .from('reports')
+      .update({ assigned_agency: agency })
+      .eq('id', r.id)
+      .select('id');
+    if (error || !data || data.length === 0) {
+      this.error.set('Could not assign the report. Check that your account is a responder.');
+      return;
+    }
+    await this.log(r.id, 'assigned', this.takeNote(r.id), agency);
+    this.reports.update(list =>
+      list.map(x => (x.id === r.id ? { ...x, assigned_agency: agency } : x)),
+    );
+    this.assigning.set(null);
+    await this.loadHistory(this.reports().map(x => x.id));
   }
 
   actions(status: string) {
@@ -340,7 +476,7 @@ export class ResponderPanelComponent implements OnInit {
     const now = new Date().toISOString();
     const patch: Record<string, unknown> = { status };
     if (status === 'verified') {
-      patch['verified_by'] = this.userId();
+      patch['verified_by'] = this.auth.userId();
       patch['verified_at'] = now;
     }
     if (status === 'resolved') patch['resolved_at'] = now;
@@ -359,6 +495,8 @@ export class ResponderPanelComponent implements OnInit {
       this.error.set('Could not update the report. Check that your account is a responder.');
       return;
     }
+
+    await this.log(r.id, STATUS_ACTION[status] ?? status, this.takeNote(r.id));
     // it moves to another tab, so take it off this list
     this.reports.update(list => list.filter(x => x.id !== r.id));
   }

@@ -464,3 +464,34 @@ ion-menu.drawer {
   b { font-weight: 600; word-break: break-all; text-align: right; }
   .cap { text-transform: capitalize; }
 }
+
+.mapnote {
+  position: absolute;
+  left: 12px;
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  z-index: 1000;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #444;
+  font-size: 11px;
+}
+
+/* ---------- staff profile ---------- */
+.acct {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #eceff4;
+  font-size: 14px;
+
+  div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 3px 0;
+  }
+  span { color: #5f6368; }
+  b { font-weight: 600; word-break: break-all; text-align: right; }
+  .cap { text-transform: capitalize; }
+}

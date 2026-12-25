@@ -31,7 +31,9 @@ import * as L from 'leaflet';
 import { leafletLayer } from 'protomaps-leaflet';
 import { WeatherService, WeatherData } from '../services/weather.service';
 import { AuthService } from '../services/auth.service';
+import { SupabaseService } from '../services/supabase.service';
 import { ResponderPanelComponent } from '../responder/responder-panel.component';
+import { servePmtilesFromMemory } from '../pmtiles-memory';
 import { BARANGAYS } from '../barangays';
 import { PROFILE_KEY } from '../storage-keys';
 import {
@@ -89,11 +91,22 @@ interface PublicReport {
   created_at: string;
 }
 
+// a notice posted by the admin
+interface Announcement {
+  id: string;
+  title: string;
+  body: string;
+  severity: 'info' | 'warning' | 'urgent';
+  created_at: string;
+}
+
 type SendResult = 'online' | 'facebook' | 'sms' | 'test' | 'failed';
 
 const DEVICE_KEY = 'angat_device_id';
 const REPORTS_CACHE_KEY = 'angat_reports_cache';
-const REFRESH_MS = 2 * 60 * 1000; // reload verified reports every 2 minutes
+const ANN_CACHE_KEY = 'angat_announcements';
+const ANN_SEEN_KEY = 'angat_ann_seen';
+const REFRESH_MS = 2 * 60 * 1000; // reload verified reports and notices every 2 minutes
 const PHONE_RE = /^[+0-9][0-9 +()\-]{6,19}$/;
 
 // same box the server accepts and the offline map covers
@@ -134,6 +147,27 @@ export class HomePage implements AfterViewInit, OnDestroy {
   weatherLoading = signal(true);
   expanded = signal(false);
 
+  // temporary status line shown on the map (remove once the map works on the phone)
+  mapNote = signal('');
+
+  // announcements
+  announcements = signal<Announcement[]>(this.loadAnnCache());
+  seenAnn = signal<string[]>(this.loadSeen());
+  annOpen = signal(false);
+  unread = computed(() => this.announcements().filter(a => !this.seenAnn().includes(a.id)));
+  // the newest unread notice, urgent ones first
+  banner = computed(() => {
+    const u = this.unread();
+    return u.find(a => a.severity === 'urgent') ?? u[0] ?? null;
+  });
+  // form for admins
+  aTitle = signal('');
+  aBody = signal('');
+  aSeverity = signal<'info' | 'warning' | 'urgent'>('info');
+  aHours = signal('24');
+  aError = signal('');
+  aSaving = signal(false);
+
   // emergency numbers sheet
   callsOpen = signal(false);
   readonly contacts = EMERGENCY_CONTACTS;
@@ -154,11 +188,9 @@ export class HomePage implements AfterViewInit, OnDestroy {
   pShare = signal(false);
   pError = signal('');
 
-  // staff profile (dispatchers and responders)
-  readonly agencies = ['MDRRMO', 'Fire', 'Police', 'Health', 'Other'];
+  // staff profile (responders and admins); the department is set by the admin
   staffProfileOpen = signal(false);
   sName = signal('');
-  sAgency = signal('');
   sPosition = signal('');
   sPhone = signal('');
   sError = signal('');
@@ -211,8 +243,9 @@ export class HomePage implements AfterViewInit, OnDestroy {
     private weatherService: WeatherService,
     private menu: MenuController,
     public auth: AuthService,
+    private sb: SupabaseService,
   ) {
-    // coming from the start screen after a dispatcher login: open the review panel
+    // coming from the start screen after a staff login: open the review panel
     const st = history.state as { openPanel?: boolean } | null;
     if (st?.openPanel) setTimeout(() => this.panelOpen.set(true), 600);
   }
@@ -220,9 +253,11 @@ export class HomePage implements AfterViewInit, OnDestroy {
   ngAfterViewInit() {
     this.initTimer = setTimeout(() => this.initMap(), 300);
     this.loadWeather();
+    this.loadAnnouncements();
     App.addListener('resume', () => {
       this.loadWeather();
       this.loadServerReports();
+      this.loadAnnouncements();
     });
   }
 
@@ -255,6 +290,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
     await this.menu.close('main-menu');
     if (action === 'report') this.openReport();
     else if (action === 'hotlines') this.openCalls();
+    else if (action === 'announcements') this.openAnnouncements();
     else if (action === 'login') this.openPanel();
     else if (action === 'profile') this.openProfile();
     else if (action === 'staffprofile') this.openStaffProfile();
@@ -265,6 +301,103 @@ export class HomePage implements AfterViewInit, OnDestroy {
 
   closeAbout() {
     this.aboutOpen.set(false);
+  }
+
+  // ---------- announcements ----------
+  private loadAnnCache(): Announcement[] {
+    try {
+      return JSON.parse(localStorage.getItem(ANN_CACHE_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  }
+
+  private loadSeen(): string[] {
+    try {
+      return JSON.parse(localStorage.getItem(ANN_SEEN_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  }
+
+  // the database only returns notices that are on and not expired
+  private async loadAnnouncements() {
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+    try {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/announcements` +
+          `?select=id,title,body,severity,created_at&order=created_at.desc&limit=20`,
+        { headers: { apikey: SUPABASE_ANON_KEY } },
+      );
+      if (!res.ok) {
+        console.error('Could not load announcements:', res.status, await res.text());
+        return;
+      }
+      const rows: Announcement[] = await res.json();
+      this.announcements.set(rows);
+      try {
+        localStorage.setItem(ANN_CACHE_KEY, JSON.stringify(rows));
+      } catch {}
+    } catch {
+      // offline: the saved list stays
+    }
+  }
+
+  openAnnouncements() {
+    this.annOpen.set(true);
+    this.markSeen();
+  }
+
+  closeAnnouncements() {
+    this.annOpen.set(false);
+  }
+
+  private markSeen() {
+    const ids = this.announcements().map(a => a.id);
+    this.seenAnn.set(ids);
+    try {
+      localStorage.setItem(ANN_SEEN_KEY, JSON.stringify(ids.slice(0, 100)));
+    } catch {}
+  }
+
+  // admins only; the database refuses anyone else
+  async postAnnouncement() {
+    const title = this.aTitle().trim();
+    const body = this.aBody().trim();
+    if (!title || !body) {
+      this.aError.set('Enter a title and a message.');
+      return;
+    }
+    this.aSaving.set(true);
+    this.aError.set('');
+    const hours = Number(this.aHours());
+    const expires_at = hours > 0 ? new Date(Date.now() + hours * 3600_000).toISOString() : null;
+    const { error } = await this.sb.client
+      .from('announcements')
+      .insert({ title, body, severity: this.aSeverity(), expires_at });
+    this.aSaving.set(false);
+    if (error) {
+      this.aError.set('Could not post: ' + error.message);
+      return;
+    }
+    this.aTitle.set('');
+    this.aBody.set('');
+    this.aSeverity.set('info');
+    this.aHours.set('24');
+    await this.loadAnnouncements();
+    this.markSeen();
+  }
+
+  async removeAnnouncement(id: string) {
+    const { error } = await this.sb.client
+      .from('announcements')
+      .update({ active: false })
+      .eq('id', id);
+    if (error) {
+      this.aError.set('Could not remove it: ' + error.message);
+      return;
+    }
+    await this.loadAnnouncements();
   }
 
   // ---------- responder panel ----------
@@ -344,7 +477,6 @@ export class HomePage implements AfterViewInit, OnDestroy {
   openStaffProfile() {
     const p = this.auth.profile();
     this.sName.set(p?.display_name ?? '');
-    this.sAgency.set(p?.agency ?? '');
     this.sPosition.set(p?.position ?? '');
     this.sPhone.set(p?.phone ?? '');
     this.sError.set('');
@@ -369,7 +501,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
     this.sSaving.set(true);
     const err = await this.auth.saveProfile({
       display_name: name,
-      agency: this.sAgency(),
+      agency: this.auth.profile()?.agency ?? '',
       position: this.sPosition().trim(),
       phone,
     });
@@ -733,14 +865,8 @@ export class HomePage implements AfterViewInit, OnDestroy {
       preferCanvas: true,
     }).setView(this.center, this.DEFAULT_ZOOM);
 
-    const baseMap = leafletLayer({
-      url: 'assets/angat.pmtiles',
-      flavor: 'light',
-      lang: 'en',
-      maxDataZoom: 14,
-    }) as unknown as L.Layer;
-
-    baseMap.addTo(this.map);
+    // offline base map (loaded into memory so it also works inside the Android app)
+    this.mountBaseMap();
 
     // hard border around Angat
     this.addBorder();
@@ -752,13 +878,34 @@ export class HomePage implements AfterViewInit, OnDestroy {
       this.drawServerPins(cached);
     } catch {}
     this.loadServerReports();
-    this.pollTimer = setInterval(() => this.loadServerReports(), REFRESH_MS);
+    this.pollTimer = setInterval(() => {
+      this.loadServerReports();
+      this.loadAnnouncements();
+    }, REFRESH_MS);
 
     this.map.invalidateSize();
 
     // coming from the start screen via "Show on map"
     const go = (history.state as { locate?: { lat: number; lng: number } } | null)?.locate;
     if (go) this.map.setView([go.lat, go.lng], 17);
+  }
+
+  // the offline base map; the file is loaded into memory so it also works inside the Android app
+  private async mountBaseMap() {
+    try {
+      const bytes = await servePmtilesFromMemory('assets/angat.pmtiles');
+      this.mapNote.set(`Map file loaded: ${Math.round(bytes / 1024)} KB`);
+    } catch (e) {
+      this.mapNote.set('Map file problem: ' + (e as Error).message);
+    }
+    const baseMap = leafletLayer({
+      url: 'assets/angat.pmtiles',
+      flavor: 'light',
+      lang: 'en',
+      maxDataZoom: 14, // use 15 if your map file was extracted with --maxzoom=15
+    }) as unknown as L.Layer;
+
+    baseMap.addTo(this.map);
   }
 
   // draws Angat's boundary, greys out everything outside it, and locks the map to it

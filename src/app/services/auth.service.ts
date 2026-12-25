@@ -17,7 +17,14 @@ export class AuthService {
   email = signal('');
   role = signal<StaffRole | null>(null);
   profile = signal<StaffProfile | null>(null);
+
   isStaff = computed(() => this.role() !== null);
+  // only the admin sees every report; a responder sees their own department's
+  canSeeAll = computed(() => this.role() === 'admin');
+  // short text for the banner tag
+  label = computed(() =>
+    this.role() === 'admin' ? 'Admin' : this.profile()?.agency || 'Staff',
+  );
 
   private resolveReady!: () => void;
   private readyPromise = new Promise<void>(r => (this.resolveReady = r));
@@ -55,7 +62,7 @@ export class AuthService {
       const r = data?.role;
       this.userId.set(uid);
       if (email) this.email.set(email);
-      this.role.set(r === 'responder' || r === 'admin' ? r : null);
+      this.role.set(r === 'responder' || r === 'admin' ? (r as StaffRole) : null);
 
       if (this.role()) {
         const { data: p } = await this.sb.client
@@ -81,7 +88,7 @@ export class AuthService {
     this.resolveReady();
   }
 
-  // saves the logged-in person's own profile; returns an error message or null
+  // saves the person's own profile; the department is set by the admin, so it is not sent
   async saveProfile(p: StaffProfile): Promise<string | null> {
     const uid = this.userId();
     if (!uid) return 'You are not logged in.';
@@ -89,14 +96,13 @@ export class AuthService {
       .from('profiles')
       .update({
         display_name: p.display_name || null,
-        agency: p.agency || null,
         position: p.position || null,
         phone: p.phone || null,
       })
       .eq('id', uid)
       .select('id');
     if (error || !data || data.length === 0) return 'Could not save your profile.';
-    this.profile.set(p);
+    this.profile.set({ ...p, agency: this.profile()?.agency ?? '' });
     return null;
   }
 
