@@ -147,9 +147,6 @@ export class HomePage implements AfterViewInit, OnDestroy {
   weatherLoading = signal(true);
   expanded = signal(false);
 
-  // temporary status line shown on the map (remove once the map works on the phone)
-  mapNote = signal('');
-
   // announcements
   announcements = signal<Announcement[]>(this.loadAnnCache());
   seenAnn = signal<string[]>(this.loadSeen());
@@ -894,9 +891,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
   private async mountBaseMap() {
     try {
       const bytes = await servePmtilesFromMemory('assets/angat.pmtiles');
-      this.mapNote.set(`Map file loaded: ${Math.round(bytes / 1024)} KB`);
     } catch (e) {
-      this.mapNote.set('Map file problem: ' + (e as Error).message);
     }
     const baseMap = leafletLayer({
       url: 'assets/angat.pmtiles',

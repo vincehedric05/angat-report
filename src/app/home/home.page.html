@@ -94,11 +94,6 @@
     <div class="mapwrap">
       <div id="map" #mapEl></div>
 
-      <!-- temporary status line for the offline map file -->
-      @if (mapNote()) {
-        <div class="mapnote">{{ mapNote() }}</div>
-      }
-
       <!-- newest unread announcement -->
       @if (banner(); as b) {
         <button class="annbar" [attr.data-sev]="b.severity" (click)="openAnnouncements()">
