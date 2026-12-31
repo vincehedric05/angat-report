@@ -890,8 +890,9 @@ export class HomePage implements AfterViewInit, OnDestroy {
   // the offline base map; the file is loaded into memory so it also works inside the Android app
   private async mountBaseMap() {
     try {
-      const bytes = await servePmtilesFromMemory('assets/angat.pmtiles');
+      await servePmtilesFromMemory('assets/angat.pmtiles');
     } catch (e) {
+      console.error('Could not load the map file:', e);
     }
     const baseMap = leafletLayer({
       url: 'assets/angat.pmtiles',
