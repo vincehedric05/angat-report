@@ -1,4 +1,4 @@
-import { Component, EventEmitter, OnInit, Output, signal } from '@angular/core';
+import { Component, EventEmitter, OnInit, Output, effect, inject, signal, untracked } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import {
   IonButton,
@@ -11,6 +11,7 @@ import {
 } from '@ionic/angular';
 import { SupabaseService } from '../services/supabase.service';
 import { AuthService } from '../services/auth.service';
+import { PushService } from '../services/push.service';
 
 interface ReviewReport {
   id: string;
@@ -112,6 +113,18 @@ const AGENCIES = ['MDRRMO', 'Fire', 'Police', 'Health'];
           {{ busy() ? 'Signing in…' : 'Log in' }}
         </ion-button>
       } @else {
+        @if (push.status() === 'denied') {
+          <div class="warn">
+            Alerts are off on this phone. Turn on notifications for Angat Report in the phone's
+            settings, then come back here.
+          </div>
+        } @else if (push.status() === 'failed') {
+          <div class="warn">
+            This phone could not be set up for alerts. Check the internet connection, then reopen
+            the app.
+          </div>
+        }
+
         <div class="tabs">
           @for (t of tabs; track t.key) {
             <button [class.on]="tab() === t.key" (click)="setTab(t.key)">{{ t.label }}</button>
@@ -232,6 +245,7 @@ const AGENCIES = ['MDRRMO', 'Fire', 'Police', 'Health'];
       :host { display: flex; flex-direction: column; height: 100%; }
       .gap { margin-top: 12px; }
       .err { margin: 10px 0; padding: 8px 10px; border-radius: 8px; background: #fdecea; color: #b71c1c; font-size: 14px; }
+      .warn { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: #fff3cd; color: #5c4400; font-size: 14px; }
       .muted { color: #5f6368; }
       .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
       .tabs button { flex: 1; padding: 8px; border: 1px solid #dadce0; border-radius: 10px; background: #fff; color: #202124; font-size: 14px; }
@@ -279,11 +293,28 @@ export class ResponderPanelComponent implements OnInit {
   notes = signal<Record<string, string>>({});
   history = signal<Record<string, HistoryItem[]>>({});
   assigning = signal<string | null>(null);
+  readonly push = inject(PushService);
 
   constructor(
     private sb: SupabaseService,
     public auth: AuthService,
-  ) {}
+  ) {
+    // a tapped alert: open the tab that holds the report
+    effect(() => {
+      const id = this.push.tapped();
+      if (id && this.auth.isStaff()) untracked(() => this.showTapped(id));
+    });
+    // an alert arrived while the list is open
+    let seen = this.push.received();
+    effect(() => {
+      const n = this.push.received();
+      if (n === seen) return;
+      seen = n;
+      untracked(() => {
+        if (this.auth.isStaff() && this.tab() === 'pending') this.loadReports();
+      });
+    });
+  }
 
   async ngOnInit() {
     // wait for the saved login to be checked, then load the list if it is a responder
@@ -344,7 +375,18 @@ export class ResponderPanelComponent implements OnInit {
     this.loadReports();
   }
 
+  // shows the report of a tapped alert at the top of its tab
+  private async showTapped(id: string) {
+    this.push.tapped.set(null);
+    const { data } = await this.sb.client.from('reports').select('status').eq('id', id).maybeSingle();
+    const tab = this.tabs.find(t => TAB_STATUSES[t.key].includes(data?.status))?.key;
+    this.tab.set(tab ?? 'pending');
+    await this.loadReports();
+    this.reports.update(list => [...list.filter(r => r.id === id), ...list.filter(r => r.id !== id)]);
+  }
+
   async loadReports() {
+    const tab = this.tab();
     this.loading.set(true);
     this.error.set('');
     const { data, error } = await this.sb.client
@@ -353,9 +395,10 @@ export class ResponderPanelComponent implements OnInit {
         'id,type,description,lat,lng,status,created_at,photo_path,location_source,accuracy_m,channel,' +
           'assigned_agency,reporter_name,reporter_phone,reporter_barangay',
       )
-      .in('status', TAB_STATUSES[this.tab()])
+      .in('status', TAB_STATUSES[tab])
       .order('created_at', { ascending: false })
       .limit(100);
+    if (tab !== this.tab()) return; // another tab was opened meanwhile and loads its own list
     if (error) {
       this.error.set('Could not load reports: ' + error.message);
       this.reports.set([]);

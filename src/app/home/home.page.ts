@@ -6,6 +6,8 @@ import {
   ViewChild,
   signal,
   computed,
+  effect,
+  inject,
 } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import {
@@ -32,10 +34,12 @@ import { leafletLayer } from 'protomaps-leaflet';
 import { WeatherService, WeatherData } from '../services/weather.service';
 import { AuthService } from '../services/auth.service';
 import { SupabaseService } from '../services/supabase.service';
+import { PushService } from '../services/push.service';
 import { ResponderPanelComponent } from '../responder/responder-panel.component';
 import { servePmtilesFromMemory } from '../pmtiles-memory';
 import { BARANGAYS } from '../barangays';
 import { PROFILE_KEY } from '../storage-keys';
+import { Delivery, OUTSIDE_MSG, deliver, resultMessage } from '../report-sender';
 import {
   REPORT_API_URL,
   FACEBOOK_RELAY_URL,
@@ -99,8 +103,6 @@ interface Announcement {
   severity: 'info' | 'warning' | 'urgent';
   created_at: string;
 }
-
-type SendResult = 'online' | 'facebook' | 'sms' | 'test' | 'failed';
 
 const DEVICE_KEY = 'angat_device_id';
 const REPORTS_CACHE_KEY = 'angat_reports_cache';
@@ -171,6 +173,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
 
   // responder login and review panel
   panelOpen = signal(false);
+  private push = inject(PushService);
 
   // about sheet
   aboutOpen = signal(false);
@@ -220,6 +223,8 @@ export class HomePage implements AfterViewInit, OnDestroy {
   sent = signal(false);
   resultMsg = signal('');
   resultOk = signal(false);
+  // the report being sent; kept after a failure so that trying again reuses its id
+  private attempt: { content: string; id: string; time: number } | null = null;
 
   // choosing the location on the map
   picking = signal(false);
@@ -242,6 +247,11 @@ export class HomePage implements AfterViewInit, OnDestroy {
     public auth: AuthService,
     private sb: SupabaseService,
   ) {
+    // a tapped staff alert opens the review panel, which then shows that report
+    effect(() => {
+      if (this.push.tapped()) this.panelOpen.set(true);
+    });
+
     // coming from the start screen after a staff login: open the review panel
     const st = history.state as { openPanel?: boolean } | null;
     if (st?.openPanel) setTimeout(() => this.panelOpen.set(true), 600);
@@ -527,6 +537,12 @@ export class HomePage implements AfterViewInit, OnDestroy {
 
   // ---------- report form ----------
   openReport() {
+    if (this.sending()) {
+      // still sending: show that report instead of an empty form
+      this.reportOpen.set(true);
+      return;
+    }
+    this.attempt = null;
     this.selectedType.set('');
     this.description.set('');
     this.photo.set(null);
@@ -647,9 +663,7 @@ export class HomePage implements AfterViewInit, OnDestroy {
       loc.lng < ANGAT_BOX.west || loc.lng > ANGAT_BOX.east
     ) {
       this.resultOk.set(false);
-      this.resultMsg.set(
-        'This location is outside Angat. Use "Set on map" to choose a spot inside Angat.',
-      );
+      this.resultMsg.set(OUTSIDE_MSG);
       return;
     }
 
@@ -657,18 +671,27 @@ export class HomePage implements AfterViewInit, OnDestroy {
     const prof = this.profile();
     const share = prof.share && !!(prof.name || prof.phone);
 
+    // Trying the same report again keeps its id, so the server saves it only once.
+    // A changed report gets a new id, or the server would drop the changes. The photo does
+    // not count: the server adds it to the saved report if it is still missing there.
+    const description = this.description().trim();
+    const content = JSON.stringify([t.key, description, loc.lat, loc.lng]);
+    if (this.attempt?.content !== content) {
+      this.attempt = { content, id: Date.now().toString(36), time: Date.now() };
+    }
+
     const report: IncidentReport = {
-      id: Date.now().toString(36),
+      id: this.attempt.id,
       type: t.key,
       label: t.label,
       color: t.color,
-      description: this.description().trim(),
+      description,
       lat: loc.lat,
       lng: loc.lng,
       accuracy: loc.accuracy,
       source: loc.source,
       photo: this.photo(),
-      time: Date.now(),
+      time: this.attempt.time,
       device_id: this.deviceId(),
       share_contact: share,
       reporter_name: share ? prof.name : '',
@@ -677,45 +700,42 @@ export class HomePage implements AfterViewInit, OnDestroy {
     };
 
     this.sending.set(true);
-    const via = await this.sendReport(report);
+    this.resultMsg.set('');
+    await this.sendReport(report);
     this.sending.set(false);
 
-    if (via === 'failed') {
-      this.resultOk.set(false);
-      this.resultMsg.set('Could not send. Set the SMS number in config.ts, or try again.');
-      return;
-    }
+    if (this.sent()) this.map?.setView([report.lat, report.lng], 16);
+  }
 
-    this.resultOk.set(true);
-    this.sent.set(true);
-
-    let msg =
-      via === 'online'
-        ? 'Report sent. It appears on the map once a responder verifies it.'
-        : via === 'facebook'
-          ? 'Report sent through Facebook.'
-          : via === 'test'
-            ? 'Test mode: nothing was sent.'
-            : 'No connection to the server. Your SMS app opened with the report ready. Press Send to finish.';
-    if (via === 'sms' && report.photo) msg += ' Photos cannot be sent by SMS.';
+  private finish(ok: boolean, msg: string) {
+    this.resultOk.set(ok);
+    this.sent.set(ok);
     this.resultMsg.set(msg);
-
-    this.map?.setView([report.lat, report.lng], 16);
   }
 
   // online first, then Facebook, then SMS
-  private async sendReport(r: IncidentReport): Promise<SendResult> {
-    if (navigator.onLine) {
-      if (REPORT_API_URL && (await this.postJson(REPORT_API_URL, r))) return 'online';
-      if (
-        FACEBOOK_RELAY_URL &&
-        (await this.postJson(FACEBOOK_RELAY_URL, { text: this.reportText(r), report: r }))
-      ) {
-        return 'facebook';
-      }
+  private async sendReport(r: IncidentReport) {
+    let result: Delivery = { kind: 'no-answer', timedOut: false };
+    if (navigator.onLine && REPORT_API_URL) result = await deliver(REPORT_API_URL, r);
+
+    // a refused report stays on screen, so the resident can correct it
+    if (result.kind === 'sent' || result.kind === 'refused') {
+      this.finish(result.kind === 'sent', resultMessage(result, 'none', !!r.photo));
+      return;
     }
-    if (TEST_MODE) return 'test'; // skip the SMS app while testing
-    return this.openSms(r) ? 'sms' : 'failed';
+
+    if (
+      navigator.onLine &&
+      FACEBOOK_RELAY_URL &&
+      (await this.postJson(FACEBOOK_RELAY_URL, { text: this.reportText(r), report: r }))
+    ) {
+      this.finish(true, 'Report sent through Facebook.');
+      return;
+    }
+
+    // test mode skips the SMS app
+    const fallback = TEST_MODE ? 'test' : this.openSms(r) ? 'sms' : 'none';
+    this.finish(fallback === 'sms', resultMessage(result, fallback, !!r.photo));
   }
 
   private async postJson(url: string, body: unknown, ms = 15000): Promise<boolean> {
@@ -728,13 +748,10 @@ export class HomePage implements AfterViewInit, OnDestroy {
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
-      if (!res.ok) {
-        // shows the server's reason in the Console (useful while testing)
-        console.error('Report request failed:', res.status, await res.text());
-      }
+      if (!res.ok) console.error('Relay request failed:', res.status, await res.text());
       return res.ok;
     } catch (e) {
-      console.error('Report request error:', e);
+      console.error('Relay request error:', e);
       return false;
     } finally {
       clearTimeout(timer);

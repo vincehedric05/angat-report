@@ -71,3 +71,7 @@ Thumbs.db
 
 #API
 config.ts
+
+# Firebase files (the repository is public)
+google-services.json
+*firebase-adminsdk*.json

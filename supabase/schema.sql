@@ -314,7 +314,114 @@ grant select, insert on responses to authenticated;
 grant insert, update, delete on announcements to authenticated;
 
 
--- 8. AFTER THIS FILE HAS RUN ---------------------------------------------
+-- 8. STAFF ALERTS ON PHONES ---------------------------------------------
+-- Replace YOUR-PROJECT-REF below with the project's own reference before running.
+-- pg_net lets the database call the notify-staff function.
+create extension if not exists pg_net with schema extensions;
+
+-- phones that get alerts: one row per phone with a staff login
+create table staff_devices (
+  token text primary key check (char_length(token) between 20 and 4096),  -- Firebase's id for the phone
+  user_id uuid not null references profiles(id) on delete cascade,
+  updated_at timestamptz not null default now()
+);
+
+-- alerts waiting for the notify-staff function; a row is removed when it is picked up
+create table notification_queue (
+  id bigint generated always as identity primary key,
+  report_id uuid not null references reports(id) on delete cascade,
+  agency text not null,
+  forwarded boolean not null,
+  actor uuid,                                    -- who forwarded it; gets no alert about it
+  created_at timestamptz not null default now()
+);
+
+-- no policies and no grants: staff use the functions below, the server uses its own key
+alter table staff_devices enable row level security;
+alter table notification_queue enable row level security;
+revoke all on staff_devices, notification_queue from public, anon, authenticated;
+grant select, insert, update, delete on staff_devices, notification_queue to service_role;
+
+-- the app calls this after a staff login; the phone now belongs to this account
+create or replace function public.register_device(p_token text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_responder() then
+    raise exception 'Staff only' using errcode = '42501';
+  end if;
+  insert into staff_devices (token, user_id) values (p_token, auth.uid())
+    on conflict (token) do update set user_id = excluded.user_id, updated_at = now();
+end;
+$$;
+
+-- called after logout, when there is no login any more. Knowing the long random id is the proof.
+create or replace function public.forget_device(p_token text)
+returns void
+language sql security definer set search_path = public
+as $$
+  delete from staff_devices where token = p_token;
+$$;
+
+-- hands the waiting alerts to notify-staff, once. Same rule as can_see_report(): the overall
+-- admin gets all, everyone else only their own department. Disabled accounts get nothing.
+create or replace function public.claim_notifications()
+returns table (report_id uuid, report_type text, agency text, forwarded boolean, token text)
+language sql security definer set search_path = public
+as $$
+  with waiting as (delete from notification_queue where id > 0 returning *)
+  select r.id, r.type::text, w.agency, w.forwarded, d.token
+  from waiting w
+  join reports r on r.id = w.report_id and r.assigned_agency = w.agency
+  join profiles p on (p.role = 'admin' and p.agency is null)
+    or (p.role in ('admin', 'responder') and p.agency = w.agency)
+  join auth.users u on u.id = p.id and (u.banned_until is null or u.banned_until < now())
+  join staff_devices d on d.user_id = p.id
+  where w.created_at > now() - interval '1 hour'
+    and p.id is distinct from w.actor;
+$$;
+
+revoke all on function public.register_device(text) from public, anon;
+revoke all on function public.forget_device(text) from public;
+revoke all on function public.claim_notifications() from public, anon, authenticated;
+grant execute on function public.register_device(text) to authenticated;
+grant execute on function public.forget_device(text) to anon, authenticated;
+grant execute on function public.claim_notifications() to service_role;
+
+-- runs when a report arrives or moves to another department
+create or replace function public.queue_notification()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if new.assigned_agency is null or new.status in ('resolved', 'rejected') then
+    return null;
+  end if;
+  if tg_op = 'UPDATE' and new.assigned_agency is not distinct from old.assigned_agency then
+    return null;
+  end if;
+  insert into notification_queue (report_id, agency, forwarded, actor)
+    values (new.id, new.assigned_agency, tg_op = 'UPDATE', auth.uid());
+  perform net.http_post(
+    url := 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/notify-staff',
+    timeout_milliseconds := 10000
+  );
+  return null;
+exception when others then
+  -- a problem with alerts must never stop a report from being saved
+  raise warning 'Alert not queued: %', sqlerrm;
+  return null;
+end;
+$$;
+revoke all on function public.queue_notification() from public, anon, authenticated;
+
+create trigger reports_notify
+  after insert or update of assigned_agency on reports
+  for each row execute function public.queue_notification();
+
+
+-- 9. AFTER THIS FILE HAS RUN ---------------------------------------------
 -- a) FIRST ADMIN
 --    Dashboard: Authentication -> Users -> Add user -> Create new user
 --    (tick auto confirm). Then run, with that email:
@@ -326,8 +433,10 @@ grant insert, update, delete on announcements to authenticated;
 --
 -- b) SETTINGS THAT ARE NOT SQL (set them in the dashboard)
 --    * Authentication: turn OFF "Allow new users to sign up".
---    * Edge Functions: deploy submit-report and admin-users, each with
---      JWT verification turned OFF (they check access themselves).
+--    * Edge Functions: deploy submit-report, admin-users and notify-staff, each
+--      with JWT verification turned OFF (they check access themselves).
+--    * Edge Function secret FCM_SERVICE_ACCOUNT: the full text of the Firebase
+--      service account file. Never commit that file.
 --    * Never put the service_role / secret key in an app, a web page,
 --      a chat, or git.
 --
