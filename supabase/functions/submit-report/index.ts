@@ -48,8 +48,15 @@ Deno.serve(async (req) => {
   }
 
   const description = String(r.description ?? "").trim().slice(0, 200);
-  const clientId = String(r.id ?? "").slice(0, 64) || null;
   const deviceId = String(r.device_id ?? "").slice(0, 64) || null;
+  // The app's id is only the time, so two phones can send the same one. The phone's own
+  // id is added, so one resident's report is never mistaken for a retry of another's.
+  const reportId = String(r.id ?? "").slice(0, 64);
+  const clientId = deviceId && reportId ? `${deviceId}:${reportId}` : null;
+
+  // contact details are kept only when the resident turned sharing on
+  const contact = (v: unknown, max: number) =>
+    r.share_contact === true ? String(v ?? "").trim().slice(0, max) || null : null;
   const source = r.source === "manual" ? "manual" : "gps";
   const accuracy = Number.isFinite(Number(r.accuracy)) ? Math.round(Number(r.accuracy)) : null;
 
@@ -95,7 +102,7 @@ Deno.serve(async (req) => {
   }
 
   // ---- save ----
-  const { data, error } = await db
+  const { data: saved, error } = await db
     .from("reports")
     .insert({
       client_id: clientId,
@@ -107,32 +114,59 @@ Deno.serve(async (req) => {
       location_source: source,
       channel: "online",
       device_id: deviceId,
+      reporter_name: contact(r.reporter_name, 80),
+      reporter_phone: contact(r.reporter_phone, 20),
+      reporter_barangay: contact(r.reporter_barangay, 40),
       reported_at: reportedAt,
       assigned_agency: ROUTING[r.type] ?? "MDRRMO",
     })
-    .select("id")
+    .select("id, photo_path")
     .single();
 
-  if (error) {
-    if (error.code === "23505") return json({ ok: true, duplicate: true }); // retry of a report we already have
+  let row = saved;
+  let duplicate = false;
+  if (error?.code === "23505" && clientId) {
+    // retry of a report we already have; its photo may still be missing
+    duplicate = true;
+    const found = await db
+      .from("reports")
+      .select("id, photo_path")
+      .eq("client_id", clientId)
+      .single();
+    row = found.data;
+  }
+
+  if (!row) {
     console.error("Insert failed", error);
     return json(
       DEBUG
-        ? { error: "Could not save report", detail: error.message, code: error.code }
+        ? { error: "Could not save report", detail: error?.message, code: error?.code }
         : { error: "Could not save report" },
       500,
     );
   }
 
   // ---- photo goes to the private bucket ----
-  if (photoBytes) {
-    const path = `${data.id}.jpg`;
+  let photoSaved = !!row.photo_path;
+  if (photoBytes && !photoSaved) {
+    const path = `${row.id}.jpg`;
     const up = await db.storage
       .from("report-photos")
-      .upload(path, photoBytes, { contentType: "image/jpeg" });
-    if (up.error) console.error("Photo upload failed", up.error);
-    else await db.from("reports").update({ photo_path: path }).eq("id", data.id);
+      .upload(path, photoBytes, { contentType: "image/jpeg", upsert: true });
+    if (up.error) {
+      console.error("Photo upload failed", up.error);
+    } else {
+      const link = await db.from("reports").update({ photo_path: path }).eq("id", row.id);
+      if (link.error) console.error("Photo link failed", link.error);
+      else photoSaved = true;
+    }
   }
 
-  return json({ ok: true, id: data.id });
+  // photo_saved is false when a photo was sent but could not be kept
+  return json({
+    ok: true,
+    id: row.id,
+    ...(duplicate ? { duplicate: true } : {}),
+    ...(r.photo ? { photo_saved: photoSaved } : {}),
+  });
 });

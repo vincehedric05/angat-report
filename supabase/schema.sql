@@ -57,7 +57,8 @@ create table reports (
 );
 create index reports_status_created on reports (status, created_at desc);
 
--- one row per staff account (admin or responder)
+-- one row per staff account. An admin with no agency is the overall admin;
+-- an admin with an agency manages only that department
 create table profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   role user_role not null default 'resident',
@@ -136,18 +137,19 @@ as $$
   );
 $$;
 
--- admin only
+-- overall admin only: announcements, and forwarding without a note
 create or replace function public.is_admin()
 returns boolean
 language sql security definer set search_path = public stable
 as $$
   select exists (
-    select 1 from public.profiles where id = auth.uid() and role = 'admin'
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'admin' and agency is null
   );
 $$;
 
--- who may see a report with a given department:
--- admins see all; a responder sees only their own department's reports
+-- who may see a report with a given department: the overall admin sees all;
+-- department admins and responders see only their own department's reports
 create or replace function public.can_see_report(report_agency text)
 returns boolean
 language sql security definer set search_path = public stable
@@ -156,8 +158,8 @@ as $$
     select 1 from public.profiles p
     where p.id = auth.uid()
       and (
-        p.role = 'admin'
-        or (p.role = 'responder' and p.agency is not null and p.agency = report_agency)
+        (p.role = 'admin' and p.agency is null)
+        or (p.role in ('admin', 'responder') and p.agency = report_agency)
       )
   );
 $$;
@@ -195,8 +197,8 @@ create policy "staff read reports" on reports
   for select to authenticated
   using (public.can_see_report(assigned_agency));
 
--- "with check" is looser on purpose: it lets a responder forward a report
--- to another department (after which it is no longer visible to them)
+-- forwarding to another department goes through forward_report() below: Postgres
+-- refuses a direct update that would leave the report invisible to the responder
 create policy "staff review reports" on reports
   for update to authenticated
   using (public.can_see_report(assigned_agency))
@@ -223,10 +225,37 @@ create policy "admin manage announcements" on announcements
   for all to authenticated
   using (public.is_admin()) with check (public.is_admin());
 
+-- moves a report to another department and writes the response record in one step
+create or replace function public.forward_report(
+  p_report_id uuid, p_agency text, p_note text default null
+) returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform 1 from reports r
+    where r.id = p_report_id and public.can_see_report(r.assigned_agency)
+    for update;
+  if not found then
+    raise exception 'Report not found' using errcode = '42501';
+  end if;
+  if p_agency is null then
+    raise exception 'Choose a department' using errcode = '22023';
+  end if;
+  if not public.is_admin() and coalesce(trim(p_note), '') = '' then
+    raise exception 'Add a note' using errcode = '22023';
+  end if;
+  update reports set assigned_agency = p_agency where id = p_report_id;
+  insert into responses (report_id, user_id, action, agency, note)
+    values (p_report_id, auth.uid(), 'assigned', p_agency, nullif(trim(p_note), ''));
+end;
+$$;
+revoke all on function public.forward_report(uuid, text, text) from public, anon;
+grant execute on function public.forward_report(uuid, text, text) to authenticated;
+
 
 -- 5. WHAT THE PUBLIC MAP MAY SEE ----------------------------------------
 -- verified reports only, with no contact details, device id, or photo
-create view public_reports as
+create view public_reports with (security_barrier = true) as
   select id, type, description, lat, lng, status, created_at
   from reports
   where status in ('verified','responding');
@@ -237,16 +266,24 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values ('report-photos', 'report-photos', false, 2097152, array['image/jpeg'])
 on conflict (id) do nothing;
 
--- staff open photos through short-lived signed links
+-- staff open photos through short-lived signed links, and only for reports they can see
 create policy "responders read photos" on storage.objects
   for select to authenticated
-  using (bucket_id = 'report-photos' and public.is_responder());
+  using (
+    bucket_id = 'report-photos'
+    and exists (select 1 from public.reports r where r.photo_path = storage.objects.name)
+  );
 
 
 -- 7. PERMISSIONS --------------------------------------------------------
 -- New Supabase projects need explicit grants: a missing grant gives
 -- "permission denied", even for the server key.
 grant usage on schema public to service_role, anon, authenticated;
+
+-- Older projects do the opposite: they give the public and every login full access
+-- to new tables. Take that away first, so only the grants below apply.
+revoke all on reports, profiles, responses, announcements,
+  emergency_contacts, facilities, public_reports from public, anon, authenticated;
 
 -- the server functions (service_role) can use everything
 grant select, insert, update, delete on all tables in schema public to service_role;

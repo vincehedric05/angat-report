@@ -435,20 +435,29 @@ export class ResponderPanelComponent implements OnInit {
 
   async assign(r: ReviewReport, agency: string) {
     this.error.set('');
-    const { data, error } = await this.sb.client
-      .from('reports')
-      .update({ assigned_agency: agency })
-      .eq('id', r.id)
-      .select('id');
-    if (error || !data || data.length === 0) {
+    if (!this.auth.canSeeAll() && !(this.notes()[r.id] ?? '').trim()) {
+      this.error.set('Add a note that says why you are forwarding this report.');
+      return;
+    }
+    // the server moves the report and writes the history entry together
+    const { error } = await this.sb.client.rpc('forward_report', {
+      p_report_id: r.id,
+      p_agency: agency,
+      p_note: this.notes()[r.id] ?? '',
+    });
+    if (error) {
       this.error.set('Could not assign the report. Check that your account is a responder.');
       return;
     }
-    await this.log(r.id, 'assigned', this.takeNote(r.id), agency);
-    this.reports.update(list =>
-      list.map(x => (x.id === r.id ? { ...x, assigned_agency: agency } : x)),
-    );
+    this.takeNote(r.id);
     this.assigning.set(null);
+    // a responder no longer sees a report that now belongs to another department
+    const keeps = this.auth.canSeeAll() || this.auth.profile()?.agency === agency;
+    this.reports.update(list =>
+      keeps
+        ? list.map(x => (x.id === r.id ? { ...x, assigned_agency: agency } : x))
+        : list.filter(x => x.id !== r.id),
+    );
     await this.loadHistory(this.reports().map(x => x.id));
   }
 

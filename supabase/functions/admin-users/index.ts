@@ -1,7 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const AGENCIES = ["MDRRMO", "Fire", "Police", "Health"];
-const ROLES = ["admin", "responder"];
+// "department_admin" is saved as role admin with a department.
+// "admin" is the overall admin, saved with no department.
+const ROLES = ["admin", "department_admin", "responder"];
 const PHONE_RE = /^[+0-9][0-9 +()\-]{6,19}$/;
 
 const CORS = {
@@ -25,9 +27,9 @@ function readProfile(b: any):
   const role = String(b.role ?? "");
   if (!ROLES.includes(role)) return { error: "Choose a role" };
 
-  const agency = role === "responder" ? String(b.agency ?? "") : "";
-  if (role === "responder" && !AGENCIES.includes(agency)) {
-    return { error: "Choose a department for a responder" };
+  const agency = role === "admin" ? "" : String(b.agency ?? "");
+  if (role !== "admin" && !AGENCIES.includes(agency)) {
+    return { error: "Choose a department" };
   }
 
   const display_name = clean(b.display_name, 80);
@@ -37,7 +39,7 @@ function readProfile(b: any):
   if (phone && !PHONE_RE.test(phone)) return { error: "Enter a valid phone number" };
 
   return {
-    value: { role, agency: agency || null, display_name, position: clean(b.position, 60), phone },
+    value: { role: role === "responder" ? "responder" : "admin", agency: agency || null, display_name, position: clean(b.position, 60), phone },
   };
 }
 
@@ -59,8 +61,21 @@ Deno.serve(async (req) => {
   if (callerErr || !caller.user) return json({ error: "Not logged in" }, 401);
   const me = caller.user.id;
 
-  const { data: mine } = await db.from("profiles").select("role").eq("id", me).maybeSingle();
+  const { data: mine } = await db.from("profiles").select("role, agency").eq("id", me).maybeSingle();
   if (mine?.role !== "admin") return json({ error: "Admins only" }, 403);
+  // null = overall admin; otherwise the one department this admin manages
+  const myAgency: string | null = mine.agency ?? null;
+
+  // a department admin may change only the responders of their own department
+  const mayManage = async (id: string) => {
+    if (!myAgency) return true;
+    const { data: t } = await db.from("profiles").select("role, agency").eq("id", id).maybeSingle();
+    return t?.role === "responder" && t.agency === myAgency;
+  };
+  const mayAssign = (v: { role: string; agency: string | null }) =>
+    !myAgency || (v.role === "responder" && v.agency === myAgency);
+  const notYours = () =>
+    json({ error: "You can only manage responders in your own department" }, 403);
 
   let body: any;
   try {
@@ -79,7 +94,10 @@ Deno.serve(async (req) => {
       .select("id, role, agency, display_name, position, phone");
     const byId = new Map((profs ?? []).map((p: any) => [p.id, p]));
 
-    const users = list.users.map((u: any) => {
+    const visible = myAgency
+      ? list.users.filter((u: any) => (byId.get(u.id) as any)?.agency === myAgency)
+      : list.users;
+    const users = visible.map((u: any) => {
       const p: any = byId.get(u.id);
       return {
         id: u.id,
@@ -87,7 +105,7 @@ Deno.serve(async (req) => {
         created_at: u.created_at,
         last_sign_in_at: u.last_sign_in_at ?? null,
         banned_until: u.banned_until ?? null,
-        role: p?.role ?? null,
+        role: p?.role === "admin" && p.agency ? "department_admin" : (p?.role ?? null),
         agency: p?.agency ?? null,
         display_name: p?.display_name ?? null,
         position: p?.position ?? null,
@@ -106,6 +124,7 @@ Deno.serve(async (req) => {
 
     const p = readProfile(body);
     if ("error" in p) return json(p, 400);
+    if (!mayAssign(p.value)) return notYours();
 
     const { data: created, error: cErr } = await db.auth.admin.createUser({
       email,
@@ -131,9 +150,10 @@ Deno.serve(async (req) => {
 
     const p = readProfile(body);
     if ("error" in p) return json(p, 400);
-    if (id === me && p.value.role !== "admin") {
+    if (id === me && (p.value.role !== "admin" || p.value.agency !== myAgency)) {
       return json({ error: "You cannot remove your own administrator role" }, 400);
     }
+    if (!(await mayManage(id)) || !mayAssign(p.value)) return notYours();
 
     const { error } = await db.from("profiles").upsert({ id, ...p.value });
     if (error) return json({ error: error.message }, 500);
@@ -147,6 +167,8 @@ Deno.serve(async (req) => {
     if (!id) return json({ error: "Missing account" }, 400);
     if (password.length < 8) return json({ error: "The password needs at least 8 characters" }, 400);
 
+    if (id !== me && !(await mayManage(id))) return notYours();
+
     const { error } = await db.auth.admin.updateUserById(id, { password });
     if (error) return json({ error: error.message }, 400);
     return json({ ok: true });
@@ -157,6 +179,7 @@ Deno.serve(async (req) => {
     const id = String(body.id ?? "");
     if (!id) return json({ error: "Missing account" }, 400);
     if (id === me) return json({ error: "You cannot disable your own account" }, 400);
+    if (!(await mayManage(id))) return notYours();
 
     const { error } = await db.auth.admin.updateUserById(id, {
       ban_duration: body.active ? "none" : "876000h",

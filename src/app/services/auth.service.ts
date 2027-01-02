@@ -19,11 +19,17 @@ export class AuthService {
   profile = signal<StaffProfile | null>(null);
 
   isStaff = computed(() => this.role() !== null);
-  // only the admin sees every report; a responder sees their own department's
-  canSeeAll = computed(() => this.role() === 'admin');
+  // only the overall admin (no department) sees every report; everyone else sees their
+  // own department's. While the profile is not loaded, nobody counts as overall admin.
+  canSeeAll = computed(() => {
+    const p = this.profile();
+    return this.role() === 'admin' && p !== null && !p.agency;
+  });
   // short text for the banner tag
   label = computed(() =>
-    this.role() === 'admin' ? 'Admin' : this.profile()?.agency || 'Staff',
+    this.role() === 'admin'
+      ? `${this.profile()?.agency ?? ''} Admin`.trim()
+      : this.profile()?.agency || 'Staff',
   );
 
   private resolveReady!: () => void;
